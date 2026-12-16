@@ -10,8 +10,15 @@ from typing import List, Optional, Sequence
 from jarvis import __version__, websearch
 from jarvis.assistant import Assistant
 from jarvis.memory import DEFAULT_MEMORY_PATH, Memory
-from jarvis.skills import build_default_registry
-from jarvis.speech import SpeechError, speak
+from jarvis.skills import VOICE_SESSION_KEY, build_default_registry, voice_settings
+from jarvis.speech import (
+    MAX_RATE,
+    MIN_RATE,
+    SpeechError,
+    speak,
+    validate_rate,
+    validate_voice_name,
+)
 from jarvis.style import COLOR_MODES, Style
 
 EXIT_COMMANDS = {"exit", "quit", ":q"}
@@ -30,6 +37,8 @@ def build_parser() -> argparse.ArgumentParser:
             '  jarvis "who invented the telephone?"\n'
             "                              look up what Jarvis does not know online\n"
             "  jarvis --web-search off     stay offline (or JARVIS_WEB_SEARCH=off)\n"
+            '  jarvis --speak --voice Daniel --rate 200 "hello"\n'
+            "                              speak replies with a chosen voice and rate\n"
             "  jarvis --list-skills\n"
             "  NO_COLOR=1 jarvis           plain output (or --color never)\n"
             "\nInside a session, type 'help' for the skill list, 'help <topic>' to\n"
@@ -59,6 +68,23 @@ def build_parser() -> argparse.ArgumentParser:
         "--speak",
         action="store_true",
         help="Also read every reply aloud with the system text to speech voice.",
+    )
+    parser.add_argument(
+        "--voice",
+        default=None,
+        help=(
+            "Text to speech voice to speak with, such as 'Daniel' (say) or 'en-gb' "
+            "(espeak). Defaults to your 'set your voice to ...' choice, then "
+            "$JARVIS_TTS_VOICE. Say 'list voices' to see the installed ones."
+        ),
+    )
+    parser.add_argument(
+        "--rate",
+        default=None,
+        help=(
+            f"Speaking rate in words per minute ({MIN_RATE}-{MAX_RATE}). Defaults to "
+            "your 'set your speech rate to ...' choice, then $JARVIS_TTS_RATE."
+        ),
     )
     parser.add_argument(
         "--list-skills",
@@ -102,9 +128,21 @@ def _web_search_mode(args: argparse.Namespace, parser: argparse.ArgumentParser) 
     return value
 
 
-def _say_aloud(reply: str, style: Style) -> None:
+def _voice_flags(args: argparse.Namespace, parser: argparse.ArgumentParser) -> dict:
+    flags = {}
     try:
-        speak(reply)
+        if args.voice is not None:
+            flags["name"] = validate_voice_name(args.voice)
+        if args.rate is not None:
+            flags["rate"] = validate_rate(args.rate)
+    except SpeechError as exc:
+        parser.error(str(exc))
+    return flags
+
+
+def _say_aloud(reply: str, style: Style, memory: Memory) -> None:
+    try:
+        speak(reply, settings=voice_settings(memory))
     except SpeechError as exc:
         print(style.note(f"(speech unavailable: {exc})"))
 
@@ -142,7 +180,11 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         # Progress goes to stderr so piped replies stay clean.
         print(notes.note(text), file=sys.stderr, flush=True)
 
+    voice_flags = _voice_flags(args, parser)
     memory = Memory(None if args.no_memory else args.memory)
+    if voice_flags:
+        # The flags only last for this run; they are never written to disk.
+        memory.set_session(VOICE_SESSION_KEY, voice_flags)
     assistant = Assistant(memory=memory, web_search=web_search, notify=notify)
 
     piped = [] if args.message else _piped_lines()
@@ -153,7 +195,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         reply = assistant.respond(message)
         print(style.highlight(reply))
         if args.speak:
-            _say_aloud(reply, style)
+            _say_aloud(reply, style, memory)
         return 0
 
     banner = style.banner(__version__)
@@ -178,7 +220,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             continue
         print(style.reply(reply))
         if args.speak:
-            _say_aloud(reply, style)
+            _say_aloud(reply, style, memory)
     print(style.reply("Goodbye."))
     return 0
 

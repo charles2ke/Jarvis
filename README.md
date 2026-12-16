@@ -108,6 +108,8 @@ Useful flags:
 - `--memory PATH` — where to persist memory (default `~/.jarvis/memory.json`, override the directory with `JARVIS_HOME`).
 - `--no-memory` — keep everything in RAM for the session.
 - `--speak` — also read every reply aloud (see [Text to speech](#text-to-speech)).
+- `--voice NAME` / `--rate WPM` — the text to speech voice and speaking rate
+  for this run (see [Choosing the voice](#choosing-the-voice)).
 - `--list-skills` — print every skill with an example and exit.
 - `--web-search auto|manual|off` — when to search the web (default `auto`, or
   `JARVIS_WEB_SEARCH`); see [Searching the web](#searching-the-web).
@@ -117,7 +119,8 @@ Useful flags:
 
 Memory is a single JSON file (`~/.jarvis/memory.json` by default) holding what
 you asked Jarvis to keep — your name, your notes, your knowledge sources and
-your paper-trading portfolio (`paper_portfolio`) —
+your paper-trading portfolio (`paper_portfolio`) and the text to speech voice
+you chose (`voice`) —
 plus one internal counter, `support_tip_index`, which `emotional-support` uses
 to rotate through its coping suggestions. Deleting the file clears what is
 stored, but a later normal run writes it again; run with `--no-memory` to keep
@@ -256,6 +259,10 @@ searched automatically too; see [Searching the web](#searching-the-web).
 | sign-language-topics | `what signs do you know` |
 | fingerspell | `fingerspell Charles` |
 | speak | `say out loud hello Charles` |
+| set-voice | `set your voice to Daniel` |
+| speech-rate | `set your speech rate to 200` |
+| voice-settings | `what voice are you using?` |
+| list-voices | `list voices` |
 
 ### Memory and personal data
 
@@ -876,6 +883,42 @@ finds on the system — `say` (macOS), `espeak-ng`, `espeak` or `spd-say` (Linux
 or the PowerShell speech synthesiser (Windows). Set `JARVIS_TTS_COMMAND` to use
 a different command (the text is appended as the last argument). If nothing is
 available, Jarvis says so instead of failing.
+
+### Choosing the voice
+
+Jarvis's voice is configurable — pick one of the voices installed on your
+machine and how fast it speaks:
+
+```bash
+jarvis "list voices"                   # the voices your speech program offers
+jarvis "set your voice to Daniel"      # 'Daniel' on macOS, 'en-gb' with espeak
+jarvis "set your speech rate to 200"   # words per minute, 80 to 450
+jarvis "speak faster"                  # or "speak slower", 25 words per minute a step
+jarvis "what voice are you using?"
+jarvis "reset your voice"              # back to the program's default voice and rate
+```
+
+The voice and rate you choose are kept in memory (`voice`), so they apply to
+the `speak` skill and to `--speak` in later sessions too. For a single run,
+use `--voice` and `--rate`; they win over the remembered choice until you
+change it in the conversation, and are never written to disk:
+
+```bash
+jarvis --speak --voice en-gb --rate 160 "what is the time?"
+```
+
+Without either, Jarvis falls back to `JARVIS_TTS_VOICE` and `JARVIS_TTS_RATE`,
+and then to the speech program's own defaults.
+
+Jarvis passes the voice with `say -v`/`-r`, `espeak-ng`/`espeak -v`/`-s`,
+`spd-say -y`/`-r` and the PowerShell synthesiser's `SelectVoice`/`Rate`.
+`spd-say` and PowerShell use a relative scale rather than words per minute,
+so Jarvis maps 175 words per minute to their normal speed and scales from
+there; the result is approximate. A `JARVIS_TTS_COMMAND` receives the voice
+and rate in the `JARVIS_TTS_VOICE` and `JARVIS_TTS_RATE` environment variables
+instead of as options, and `list voices` cannot list its voices. If the
+program rejects the voice you chose, Jarvis says so (some programs, such as
+`spd-say`, quietly fall back to their default voice instead).
 
 ## Natural language to text
 
