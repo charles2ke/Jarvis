@@ -238,6 +238,18 @@ class VoiceSkillTests(unittest.TestCase):
         self.assistant.respond("please set your voice to en-us one")
         self.assertEqual(self.memory.get("voice"), {"name": "en-us one"})
 
+    def test_voice_name_excludes_request_suffixes(self):
+        for command, expected in (
+            ("set your voice to Daniel, please", "Daniel"),
+            ("could you set your voice to Daniel?", "Daniel"),
+            ("use the voice en-us one please?", "en-us one"),
+            ("please use the voice Please One", "Please One"),
+            ('set your voice to "Please"', "Please"),
+        ):
+            with self.subTest(command=command):
+                self.assistant.respond(command)
+                self.assertEqual(self.memory.get("voice"), {"name": expected})
+
     def test_speech_rate_commands(self):
         self.assistant.respond("set your speech rate to 200")
         self.assertEqual(self.memory.get("voice"), {"rate": 200})

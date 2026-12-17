@@ -3541,8 +3541,9 @@ def build_default_registry(memory: Optional[Memory] = None) -> SkillRegistry:
                     _VERBATIM_POLITE
                     + r"(?:set|change|switch)\s+(?:your\s+|the\s+|jarvis'?s?\s+)?"
                     r"(?:speaking\s+|speech\s+|tts\s+|text[- ]to[- ]speech\s+)?voice\s+to\s+"
-                    r"(?!(?:the\s+)?default\s*[.!]?\s*$)(?P<voice>.+?)\s*[.!]?\s*$",
-                    _VERBATIM_POLITE + r"use\s+(?:the\s+)?voice\s+(?P<voice>.+?)\s*[.!]?\s*$",
+                    r"(?!(?:the\s+)?default\s*[.!]?\s*$)(?P<voice>.+?)(?:[,\s]+please)?\s*[.!?]?\s*$",
+                    _VERBATIM_POLITE
+                    + r"use\s+(?:the\s+)?voice\s+(?P<voice>.+?)(?:[,\s]+please)?\s*[.!?]?\s*$",
                     r"^\s*(?P<reset>reset|restore)\s+(?:your\s+|the\s+)?(?:speaking\s+|speech\s+)?"
                     r"voice(?:\s+settings)?(?:\s+to\s+(?:the\s+)?default)?\s*[.!]?\s*$",
                     r"^\s*(?P<reset>use|set|change|switch)\s+(?:back\s+to\s+)?(?:your\s+|the\s+)?"
