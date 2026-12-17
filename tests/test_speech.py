@@ -283,6 +283,30 @@ class VoiceSkillTests(unittest.TestCase):
             self.assistant.respond("say out loud hi")
         spoken.assert_called_once_with("hi", settings=VoiceSettings(voice="Fred", rate=150))
 
+    def test_overridden_invalid_environment_fields_are_not_validated(self):
+        self.memory.set_session("voice", {"rate": 210})
+        self.memory.set("voice", {"name": "Daniel"})
+        with mock.patch.dict("os.environ", {"JARVIS_TTS_VOICE": "--help", "JARVIS_TTS_RATE": "fast"}):
+            with mock.patch("jarvis.skills.speak") as spoken:
+                self.assistant.respond("say out loud hi")
+            spoken.assert_called_once_with("hi", settings=VoiceSettings(voice="Daniel", rate=210))
+            self.assistant.respond("set your speech rate to 200")
+            with mock.patch("jarvis.skills.speak") as spoken:
+                self.assistant.respond("say out loud hi")
+            spoken.assert_called_once_with("hi", settings=VoiceSettings(voice="Daniel", rate=200))
+
+    def test_unset_fields_still_use_and_validate_environment(self):
+        self.memory.set_session("voice", {"rate": 210})
+        with mock.patch.dict("os.environ", {"JARVIS_TTS_VOICE": "Alex", "JARVIS_TTS_RATE": "fast"}):
+            with mock.patch("jarvis.skills.speak") as spoken:
+                self.assistant.respond("say out loud hi")
+            spoken.assert_called_once_with("hi", settings=VoiceSettings(voice="Alex", rate=210))
+        with mock.patch.dict("os.environ", {"JARVIS_TTS_VOICE": "--help", "JARVIS_TTS_RATE": "fast"}):
+            self.assertIn("Check JARVIS_TTS_VOICE", self.assistant.respond("say out loud hi"))
+        self.memory.set_session("voice", {"name": "Alex"})
+        with mock.patch.dict("os.environ", {"JARVIS_TTS_VOICE": "--help", "JARVIS_TTS_RATE": "fast"}):
+            self.assertIn("Check JARVIS_TTS_VOICE", self.assistant.respond("say out loud hi"))
+
     def test_list_voices_skill(self):
         with mock.patch(
             "jarvis.skills.list_voices", return_value=(_voice("say"), ["Alex", "Daniel"])
@@ -325,6 +349,13 @@ class SpeakFlagTests(unittest.TestCase):
         self.assertEqual(
             spoken.call_args.kwargs["settings"], VoiceSettings(voice="en-gb", rate=210)
         )
+
+    def test_rate_flag_overrides_invalid_environment_rate(self):
+        with mock.patch.dict("os.environ", {"JARVIS_TTS_RATE": "fast"}, clear=True), mock.patch(
+            "jarvis.cli.speak"
+        ) as spoken, redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+            main(["--no-memory", "--speak", "--rate", "210", "calculate 1 + 1"])
+        self.assertEqual(spoken.call_args.kwargs["settings"], VoiceSettings(rate=210))
 
     def test_invalid_rate_flag_is_an_error(self):
         with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as raised:

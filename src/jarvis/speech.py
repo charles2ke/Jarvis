@@ -111,12 +111,15 @@ class VoiceSettings:
     rate: Optional[int] = None
 
     @classmethod
-    def from_env(cls, environ: Optional[Dict[str, str]] = None) -> "VoiceSettings":
-        """Read ``JARVIS_TTS_VOICE`` and ``JARVIS_TTS_RATE``."""
+    def from_env(
+        cls, environ: Optional[Dict[str, str]] = None, *,
+        skip_voice: bool = False, skip_rate: bool = False,
+    ) -> "VoiceSettings":
+        """Read environment fields not already supplied by a higher-priority layer."""
 
         environ = os.environ if environ is None else environ
-        voice = environ.get(VOICE_ENV, "").strip()
-        rate = environ.get(RATE_ENV, "").strip()
+        voice = "" if skip_voice else environ.get(VOICE_ENV, "").strip()
+        rate = "" if skip_rate else environ.get(RATE_ENV, "").strip()
         try:
             return cls(
                 voice=validate_voice_name(voice) if voice else None,

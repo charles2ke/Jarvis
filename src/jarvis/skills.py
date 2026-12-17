@@ -1941,10 +1941,13 @@ def voice_settings(memory: Memory) -> VoiceSettings:
     ``JARVIS_TTS_RATE``.
     """
 
-    return VoiceSettings.combine(
+    chosen = VoiceSettings.combine(
         _stored_voice(memory.get_session(VOICE_SESSION_KEY)),
         _stored_voice(memory.get(VOICE_MEMORY_KEY)),
-        VoiceSettings.from_env(),
+    )
+    return VoiceSettings.combine(
+        chosen,
+        VoiceSettings.from_env(skip_voice=chosen.voice is not None, skip_rate=chosen.rate is not None),
     )
 
 
