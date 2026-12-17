@@ -283,6 +283,16 @@ class VoiceSkillTests(unittest.TestCase):
             reply = self.assistant.respond("what voice are you using?")
         self.assertIn("'Daniel' voice at the default speaking rate through 'say'", reply)
 
+    def test_tts_settings_are_not_spoken_aloud(self):
+        for command in ("tts settings", "text to speech settings", "please tts settings?"):
+            with self.subTest(command=command), mock.patch("jarvis.skills.speak") as spoken:
+                reply = self.assistant.respond(command)
+                self.assertIn("I speak with", reply)
+                spoken.assert_not_called()
+        with mock.patch("jarvis.skills.speak") as spoken:
+            self.assistant.respond("say out loud tts settings")
+            spoken.assert_called_once_with("tts settings", settings=VoiceSettings())
+
     def test_session_flags_win_until_changed_in_chat(self):
         self.memory.set("voice", {"name": "Alex", "rate": 150})
         self.memory.set_session("voice", {"name": "Daniel"})

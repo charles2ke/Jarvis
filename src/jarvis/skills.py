@@ -3524,6 +3524,19 @@ def build_default_registry(memory: Optional[Memory] = None) -> SkillRegistry:
                 examples=["I think I am having a midlife crisis"],
             ),
             Skill(
+                name="voice-settings",
+                description="Show the voice and speaking rate Jarvis uses for text to speech.",
+                patterns=[
+                    r"^\s*(?:what|which)\s+voice\s+(?:are\s+you\s+using|do\s+you\s+(?:use|speak\s+with))"
+                    r"\s*\??\s*$",
+                    r"^\s*(?:show\s+(?:me\s+)?)?(?:your\s+)?(?:voice|speech|tts|text[- ]to[- ]speech)\s+"
+                    r"settings\s*\??\s*$",
+                    r"^\s*how\s+fast\s+do\s+you\s+(?:speak|talk)\s*\??\s*$",
+                ],
+                handler=_voice_settings,
+                examples=["what voice are you using?"],
+            ),
+            Skill(
                 name="speak",
                 description="Read text aloud with the system text to speech voice.",
                 patterns=[
@@ -3568,19 +3581,6 @@ def build_default_registry(memory: Optional[Memory] = None) -> SkillRegistry:
                 ],
                 handler=_speech_rate,
                 examples=["set your speech rate to 200", "speak slower"],
-            ),
-            Skill(
-                name="voice-settings",
-                description="Show the voice and speaking rate Jarvis uses for text to speech.",
-                patterns=[
-                    r"^\s*(?:what|which)\s+voice\s+(?:are\s+you\s+using|do\s+you\s+(?:use|speak\s+with))"
-                    r"\s*\??\s*$",
-                    r"^\s*(?:show\s+(?:me\s+)?)?(?:your\s+)?(?:voice|speech|tts|text[- ]to[- ]speech)\s+"
-                    r"settings\s*\??\s*$",
-                    r"^\s*how\s+fast\s+do\s+you\s+(?:speak|talk)\s*\??\s*$",
-                ],
-                handler=_voice_settings,
-                examples=["what voice are you using?"],
             ),
             Skill(
                 name="list-voices",
