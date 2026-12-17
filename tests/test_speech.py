@@ -156,6 +156,20 @@ class VoiceSettingsTests(unittest.TestCase):
         self.assertEqual(env["JARVIS_TTS_VOICE"], "Microsoft Zira Desktop")
         self.assertEqual(env["JARVIS_TTS_POWERSHELL_RATE"], "10")
 
+    def test_powershell_voice_selection_failure_is_reported(self):
+        import subprocess
+
+        voice = _voice("powershell")
+        script = voice.command[-1]
+        self.assertTrue(script.startswith("$ErrorActionPreference = 'Stop'; "))
+        self.assertLess(script.index("SelectVoice"), script.index("$s.Speak"))
+        with mock.patch("jarvis.speech.available_voice", return_value=voice), mock.patch(
+            "subprocess.run", side_effect=subprocess.CalledProcessError(1, voice.command)
+        ) as run:
+            with self.assertRaisesRegex(SpeechError, "'Missing' one of its voices"):
+                speak("hello", settings=VoiceSettings(voice="Missing"))
+        self.assertTrue(run.call_args.kwargs["check"])
+
     def test_from_env_reads_and_validates(self):
         settings = VoiceSettings.from_env({"JARVIS_TTS_VOICE": "en-gb", "JARVIS_TTS_RATE": "180"})
         self.assertEqual(settings, VoiceSettings(voice="en-gb", rate=180))

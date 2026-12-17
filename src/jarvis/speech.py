@@ -39,7 +39,8 @@ _POWERSHELL_SETUP = (
     "$s = New-Object System.Speech.Synthesis.SpeechSynthesizer; "
 )
 _POWERSHELL_SCRIPT = (
-    _POWERSHELL_SETUP
+    "$ErrorActionPreference = 'Stop'; "
+    + _POWERSHELL_SETUP
     + f"if ($env:{VOICE_ENV}) {{ $s.SelectVoice($env:{VOICE_ENV}) }}; "
     + f"if ($env:{_POWERSHELL_RATE_ENV}) {{ $s.Rate = [int]$env:{_POWERSHELL_RATE_ENV} }}; "
     + "$s.Speak([Console]::In.ReadToEnd())"
