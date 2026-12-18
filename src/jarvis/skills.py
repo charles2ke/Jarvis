@@ -69,7 +69,18 @@ from jarvis.memory import Memory
 from jarvis.nl import normalize, number_to_words, words_to_number
 from jarvis import poetry
 from jarvis.science import solve_problem
-from jarvis.speech import SpeechError, speak
+from jarvis.speech import (
+    DEFAULT_RATE,
+    MAX_RATE,
+    MIN_RATE,
+    SpeechError,
+    VoiceSettings,
+    available_voice,
+    list_voices,
+    speak,
+    validate_rate,
+    validate_voice_name,
+)
 from jarvis.units import (
     ConversionError,
     UNIT_NAMES,
@@ -1896,10 +1907,152 @@ def _speak(
     if not text:
         return "Tell me what you would like me to say out loud."
     try:
-        (voice or speak)(text)
+        (voice or speak)(text, settings=voice_settings(context.memory))
     except SpeechError as exc:
         return f"I could not speak that out loud: {exc}"
     return f"I said out loud: {text}"
+
+
+#: Memory key of the voice chosen with ``set-voice`` and ``speech-rate``.
+VOICE_MEMORY_KEY = "voice"
+#: Session key of the ``--voice``/``--rate`` flags; never written to disk.
+VOICE_SESSION_KEY = "voice"
+_RATE_STEP = 25
+
+
+def _stored_voice(value: object) -> VoiceSettings:
+    if not isinstance(value, dict):
+        return VoiceSettings()
+    name, rate = value.get("name"), value.get("rate")
+    try:
+        return VoiceSettings(
+            voice=validate_voice_name(name) if isinstance(name, str) and name else None,
+            rate=validate_rate(rate) if rate else None,
+        )
+    except SpeechError:
+        return VoiceSettings()
+
+
+def voice_settings(memory: Memory) -> VoiceSettings:
+    """Return the voice to speak with.
+
+    The ``--voice``/``--rate`` flags of this session come first, then the voice
+    chosen with ``set your voice to ...``, then ``JARVIS_TTS_VOICE`` and
+    ``JARVIS_TTS_RATE``.
+    """
+
+    chosen = VoiceSettings.combine(
+        _stored_voice(memory.get_session(VOICE_SESSION_KEY)),
+        _stored_voice(memory.get(VOICE_MEMORY_KEY)),
+    )
+    return VoiceSettings.combine(
+        chosen,
+        VoiceSettings.from_env(skip_voice=chosen.voice is not None, skip_rate=chosen.rate is not None),
+    )
+
+
+def _remember_voice(memory: Memory, field_name: str, value: object) -> None:
+    stored = memory.get(VOICE_MEMORY_KEY)
+    stored = dict(stored) if isinstance(stored, dict) else {}
+    if value is None:
+        stored.pop(field_name, None)
+    else:
+        stored[field_name] = value
+    if stored:
+        memory.set(VOICE_MEMORY_KEY, stored)
+    else:
+        memory.clear(VOICE_MEMORY_KEY)
+    # What you say now wins over the --voice/--rate flags of this session.
+    session = memory.get_session(VOICE_SESSION_KEY)
+    if isinstance(session, dict) and field_name in session:
+        session = {key: item for key, item in session.items() if key != field_name}
+        memory.set_session(VOICE_SESSION_KEY, session)
+
+
+def _set_voice(match: Match[str], context: SkillContext) -> str:
+    memory = context.memory
+    if match.groupdict().get("reset"):
+        memory.clear(VOICE_MEMORY_KEY)
+        memory.clear_session(VOICE_SESSION_KEY)
+        try:
+            current = voice_settings(memory)
+        except SpeechError as exc:
+            return f"I reset my voice, but {exc}"
+        return f"I reset my voice. I will speak with {current.describe()}."
+    try:
+        name = validate_voice_name(match.group("voice"))
+    except SpeechError as exc:
+        return str(exc)
+    _remember_voice(memory, "name", name)
+    return (
+        f"I will speak with the '{name}' voice from now on. Say 'list voices' to see "
+        "the voices installed, or 'reset your voice' to go back to the default."
+    )
+
+
+def _speech_rate(match: Match[str], context: SkillContext) -> str:
+    memory = context.memory
+    groups = match.groupdict()
+    if groups.get("normal"):
+        _remember_voice(memory, "rate", None)
+        try:
+            current = voice_settings(memory)
+        except SpeechError as exc:
+            return f"I went back to my normal speed, but {exc}"
+        return f"I will speak with {current.describe()}."
+    if groups.get("direction"):
+        try:
+            current = voice_settings(memory).rate or DEFAULT_RATE
+        except SpeechError:
+            current = DEFAULT_RATE
+        step = _RATE_STEP if groups["direction"].lower() in ("faster", "more quickly") else -_RATE_STEP
+        rate = max(MIN_RATE, min(MAX_RATE, current + step))
+        if rate == current:
+            limit = "fastest" if step > 0 else "slowest"
+            return f"{rate} words per minute is already my {limit} speaking rate."
+    else:
+        try:
+            rate = validate_rate(groups.get("rate"))
+        except SpeechError as exc:
+            return str(exc)
+    _remember_voice(memory, "rate", rate)
+    return f"I will speak at {rate} words per minute from now on."
+
+
+def _voice_settings(match: Match[str], context: SkillContext) -> str:
+    try:
+        current = voice_settings(context.memory)
+    except SpeechError as exc:
+        return str(exc)
+    program = available_voice()
+    where = (
+        f" through '{program.name}'"
+        if program is not None
+        else ", once a text to speech program is installed"
+    )
+    return (
+        f"I speak with {current.describe()}{where}. Say 'set your voice to <name>' or "
+        "'set your speech rate to <words per minute>' to change it."
+    )
+
+
+_VOICE_LIST_LIMIT = 60
+
+
+def _list_voices(match: Match[str], context: SkillContext) -> str:
+    try:
+        program, names = list_voices()
+    except SpeechError as exc:
+        return f"I could not list the voices: {exc}"
+    if not names:
+        return f"'{program.name}' did not report any voices."
+    shown = ", ".join(names[:_VOICE_LIST_LIMIT])
+    more = len(names) - _VOICE_LIST_LIMIT
+    extra = f", and {more} more" if more > 0 else ""
+    return (
+        f"Voices for '{program.name}' ({len(names)}): {shown}{extra}. "
+        "Say 'set your voice to <name>' to use one."
+    )
 
 
 _SIGN_TERM_GROUPS = ("term", "term2", "term3", "term4")
@@ -3371,6 +3524,19 @@ def build_default_registry(memory: Optional[Memory] = None) -> SkillRegistry:
                 examples=["I think I am having a midlife crisis"],
             ),
             Skill(
+                name="voice-settings",
+                description="Show the voice and speaking rate Jarvis uses for text to speech.",
+                patterns=[
+                    r"^\s*(?:what|which)\s+voice\s+(?:are\s+you\s+using|do\s+you\s+(?:use|speak\s+with))"
+                    r"\s*\??\s*$",
+                    r"^\s*(?:show\s+(?:me\s+)?)?(?:your\s+)?(?:voice|speech|tts|text[- ]to[- ]speech)\s+"
+                    r"settings\s*\??\s*$",
+                    r"^\s*how\s+fast\s+do\s+you\s+(?:speak|talk)\s*\??\s*$",
+                ],
+                handler=_voice_settings,
+                examples=["what voice are you using?"],
+            ),
+            Skill(
                 name="speak",
                 description="Read text aloud with the system text to speech voice.",
                 patterns=[
@@ -3380,6 +3546,53 @@ def build_default_registry(memory: Optional[Memory] = None) -> SkillRegistry:
                 ],
                 handler=_speak,
                 examples=["say out loud hello Charles"],
+            ),
+            Skill(
+                name="set-voice",
+                description="Choose the text to speech voice Jarvis speaks with, or reset it.",
+                patterns=[
+                    _VERBATIM_POLITE
+                    + r"(?:set|change|switch)\s+(?:your\s+|the\s+|jarvis'?s?\s+)?"
+                    r"(?:speaking\s+|speech\s+|tts\s+|text[- ]to[- ]speech\s+)?voice\s+to\s+"
+                    r"(?!(?:the\s+)?default\s*[.!]?\s*$)(?P<voice>.+?)(?:[,\s]+please)?\s*[.!?]?\s*$",
+                    _VERBATIM_POLITE
+                    + r"use\s+(?:the\s+)?voice\s+(?P<voice>.+?)(?:[,\s]+please)?\s*[.!?]?\s*$",
+                    r"^\s*(?P<reset>reset|restore)\s+(?:your\s+|the\s+)?(?:speaking\s+|speech\s+)?"
+                    r"voice(?:\s+settings)?(?:\s+to\s+(?:the\s+)?default)?\s*[.!]?\s*$",
+                    r"^\s*(?P<reset>use|set|change|switch)\s+(?:back\s+to\s+)?(?:your\s+|the\s+)?"
+                    r"(?:default\s+voice|voice\s+(?:back\s+)?to\s+(?:the\s+)?default)\s*[.!]?\s*$",
+                ],
+                handler=_set_voice,
+                examples=["set your voice to Daniel", "reset your voice"],
+            ),
+            Skill(
+                name="speech-rate",
+                description="Make Jarvis speak faster, slower or at a set number of words per minute.",
+                patterns=[
+                    r"^\s*(?:set|change)\s+(?:your\s+|the\s+)?(?:speaking|speech|talking|voice|tts)\s+"
+                    r"(?:rate|speed)\s+to\s+(?P<rate>\d+)(?:\s*(?:words\s+(?:per|a)\s+minute|wpm))?"
+                    r"\s*[.!]?\s*$",
+                    r"^\s*(?:speak|talk)\s+at\s+(?P<rate>\d+)\s*(?:words\s+(?:per|a)\s+minute|wpm)"
+                    r"\s*[.!]?\s*$",
+                    r"^\s*(?:speak|talk)\s+(?P<direction>faster|slower|more\s+quickly|more\s+slowly)"
+                    r"\s*[.!]?\s*$",
+                    r"^\s*(?:speak|talk)\s+at\s+(?:a\s+|your\s+)?(?P<normal>normal|default|regular)\s+"
+                    r"(?:speed|rate|pace)\s*[.!]?\s*$",
+                ],
+                handler=_speech_rate,
+                examples=["set your speech rate to 200", "speak slower"],
+            ),
+            Skill(
+                name="list-voices",
+                description="List the text to speech voices installed on this machine.",
+                patterns=[
+                    r"^\s*(?:list|show)\s+(?:me\s+)?(?:all\s+)?(?:the\s+|your\s+)?(?:available\s+|installed\s+)?"
+                    r"(?:tts\s+|speech\s+|text[- ]to[- ]speech\s+)?voices\s*[.?!]?\s*$",
+                    r"^\s*(?:what|which)\s+voices\s+(?:do\s+you\s+have|are\s+(?:there|available|installed)"
+                    r"|can\s+you\s+(?:use|speak\s+with))\s*\??\s*$",
+                ],
+                handler=_list_voices,
+                examples=["list voices"],
             ),
             Skill(
                 name="answer",

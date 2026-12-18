@@ -192,6 +192,10 @@ CATEGORIES: Tuple[Tuple[str, str, str, Tuple[str, ...]], ...] = (
             "sign-language-topics",
             "fingerspell",
             "speak",
+            "set-voice",
+            "speech-rate",
+            "voice-settings",
+            "list-voices",
         ),
     ),
     (
