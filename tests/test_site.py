@@ -37,7 +37,7 @@ class _ResourceTagParser(HTMLParser):
 
     def handle_starttag(self, tag, attrs):
         if tag in {"script", "link"}:
-            self.tags.append((tag, dict(attrs)))
+            self.tags.append((tag, dict(reversed(attrs))))
 
 
 class BuiltSiteTests(unittest.TestCase):
@@ -132,6 +132,24 @@ class BuiltSiteTests(unittest.TestCase):
             [
                 ("script", {"type": "application/ld+json"}),
                 ("script", {}),
+            ],
+        )
+
+    def test_resource_tag_parser_keeps_first_duplicate_attribute(self):
+        parser = _ResourceTagParser()
+        parser.feed(
+            '<script src="https://evil.example/x.js" SRC="assets/app.js"></script>'
+            '<script src="assets/app.js" SRC="https://evil.example/x.js"></script>'
+            '<link href="https://evil.example/x.css" HREF="assets/style.css">'
+            '<script type="text/javascript" TYPE="application/json"></script>'
+        )
+        self.assertEqual(
+            parser.tags,
+            [
+                ("script", {"src": "https://evil.example/x.js"}),
+                ("script", {"src": "assets/app.js"}),
+                ("link", {"href": "https://evil.example/x.css"}),
+                ("script", {"type": "text/javascript"}),
             ],
         )
 
