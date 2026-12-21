@@ -32,6 +32,7 @@ def build_parser() -> argparse.ArgumentParser:
         epilog=(
             "Examples:\n"
             "  jarvis                      start an interactive session\n"
+            "  jarvis --tui                the same, as a full-screen terminal interface\n"
             '  jarvis "calculate 21 * 2"   ask one question and exit\n'
             '  echo "what is the time?" | jarvis\n'
             '  jarvis "who invented the telephone?"\n'
@@ -84,6 +85,15 @@ def build_parser() -> argparse.ArgumentParser:
         help=(
             f"Speaking rate in words per minute ({MIN_RATE}-{MAX_RATE}). Defaults to "
             "your 'set your speech rate to ...' choice, then $JARVIS_TTS_RATE."
+        ),
+    )
+    parser.add_argument(
+        "--tui",
+        action="store_true",
+        help=(
+            "Open the interactive session as a full-screen terminal interface, with "
+            "suggestions as you type, Tab completion and a scrollable conversation. "
+            "Falls back to the plain prompt where the terminal cannot show it."
         ),
     )
     parser.add_argument(
@@ -185,12 +195,22 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     if voice_flags:
         # The flags only last for this run; they are never written to disk.
         memory.set_session(VOICE_SESSION_KEY, voice_flags)
-    assistant = Assistant(memory=memory, web_search=web_search, notify=notify)
 
     piped = [] if args.message else _piped_lines()
     message = " ".join(args.message) if args.message else ""
     if len(piped) == 1:
         message = piped.pop()
+    if args.tui and not message:
+        from jarvis import tui
+
+        reason = tui.unavailable_reason()
+        if reason is None:
+            tui.run(memory, web_search=web_search, speak=args.speak, color=style.enabled)
+            print(style.reply("Goodbye."))
+            return 0
+        notify(f"(the full-screen interface is not available: {reason}; using the plain prompt)")
+
+    assistant = Assistant(memory=memory, web_search=web_search, notify=notify)
     if message:
         reply = assistant.respond(message)
         print(style.highlight(reply))
