@@ -7,6 +7,7 @@ import sys
 import tempfile
 import unittest
 from datetime import date
+from html.parser import HTMLParser
 from pathlib import Path
 from xml.etree import ElementTree
 
@@ -27,6 +28,16 @@ from jarvis.skills import Skill, build_default_registry  # noqa: E402
 
 BASE_URL = "https://example.org/jarvis/"
 BUILT = date(2026, 1, 2)
+
+
+class _ResourceTagParser(HTMLParser):
+    def __init__(self):
+        super().__init__()
+        self.tags = []
+
+    def handle_starttag(self, tag, attrs):
+        if tag in {"script", "link"}:
+            self.tags.append((tag, dict(attrs)))
 
 
 class BuiltSiteTests(unittest.TestCase):
@@ -96,14 +107,33 @@ class BuiltSiteTests(unittest.TestCase):
             with self.subTest(page=name):
                 self.assertNotRegex(page, r"\sstyle=")
                 self.assertNotRegex(page, r"\son[a-z]+=")
-                for tag in re.findall(r"<script\b[^>]*>", page):
+                parser = _ResourceTagParser()
+                parser.feed(page)
+                for tag, attrs in parser.tags:
+                    if tag != "script":
+                        continue
                     self.assertTrue(
-                        "src=" in tag or "application/ld+json" in tag or "application/json" in tag,
-                        f"inline script: {tag}",
+                        "src" in attrs
+                        or attrs.get("type") in {"application/ld+json", "application/json"},
+                        f"inline script: {attrs}",
                     )
-                for url in re.findall(r'<(?:script|link)\b[^>]*(?:src|href)="([^"]+)"', page):
-                    if url.startswith("http"):
-                        self.assertTrue(url.startswith(BASE_URL), f"external resource: {url}")
+                for _, attrs in parser.tags:
+                    for attribute in ("src", "href"):
+                        url = attrs.get(attribute, "")
+                        if url:
+                            if url.startswith("http"):
+                                self.assertTrue(url.startswith(BASE_URL), f"external resource: {url}")
+
+    def test_resource_tag_parser_handles_uppercase_script_tags(self):
+        parser = _ResourceTagParser()
+        parser.feed('<SCRIPT TYPE="application/ld+json"></SCRIPT><SCRIPT>')
+        self.assertEqual(
+            parser.tags,
+            [
+                ("script", {"type": "application/ld+json"}),
+                ("script", {}),
+            ],
+        )
 
     def test_not_found_page_works_at_any_depth(self):
         page = (self.out / "404.html").read_text(encoding="utf-8")
