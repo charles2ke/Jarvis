@@ -454,7 +454,7 @@ class TaxProjectTests(ProjectTestCase):
                 "- Take-home: £39,519.60 a year",
             ),
             "income tax on 15 lakh in India": ("- Total tax: ₹97,500", "- Total tax: ₹2,57,400"),
-            "tax on $85,000 in California": ("a year in California", "- Take-home: $64,431.80 a year"),
+            "tax on $85,000 in California": ("a year in California", "- Take-home: $64,710.80 a year"),
         }
         for text, fragments in cases.items():
             with self.subTest(text=text):

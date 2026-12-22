@@ -70,7 +70,7 @@ jobs:
           node-version: "lts/*"
       - name: Install Playwright and Chromium
         run: |
-          python -m pip install playwright==1.65.1
+          python -m pip install playwright==1.66.1
           python -m playwright install --with-deps chromium
       - name: Install the Inter font for screenshots
         continue-on-error: true
