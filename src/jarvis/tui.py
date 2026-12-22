@@ -318,9 +318,9 @@ STARTERS = (
     "tell me a joke",
 )
 #: Never offered as suggestions, so a stray Tab and Enter cannot send a
-#: message, place a call, start a cloud session, use the computer or delete
-#: what Jarvis remembers. Crisis support answers whenever it is needed, but
-#: is not something to suggest. Every skill still answers when typed.
+#: message, place a call, start a cloud session, use the computer or overwrite
+#: or delete what Jarvis remembers. Crisis support answers whenever it is
+#: needed, but is not something to suggest. Every skill still answers when typed.
 NOT_SUGGESTED = frozenset(
     {
         "crisis-support",
@@ -334,6 +334,7 @@ NOT_SUGGESTED = frozenset(
         "forget-name",
         "clear-knowledge-sources",
         "delete-note",
+        "edit-note",
         "clear-notes",
     }
 )
@@ -546,8 +547,8 @@ class Frame:
 def coalesce_paste(keys: Sequence[str]) -> List[str]:
     """Treat a burst of typed text as a paste: newlines and tabs become spaces.
 
-    A pasted block arrives as one batch of keys, so its line breaks would
-    otherwise send it a line at a time. A final Enter still sends it.
+    This is a fallback for terminals that do not mark pastes. A final Enter
+    still sends the line.
     """
 
     keys = list(keys)
@@ -739,11 +740,11 @@ class App:
             changed = True
             if kind == "done":
                 self._unfinished -= 1
+                if ident == self._pending:
+                    self._pending = None
                 continue
             if self._is_cancelled(ident):
                 continue
-            if kind in ("reply", "error") and ident == self._pending:
-                self._pending = None
             if kind == "reply":
                 self._add("jarvis", text, reveal=True)
             else:
@@ -1327,17 +1328,27 @@ def _loop(stdscr, app: App, color: bool) -> None:  # pragma: no cover - needs a 
     stdscr.keypad(True)
     attrs = _attributes(curses, color)
     cursor: Optional[bool] = None
-    while app.running:
-        try:
-            app.poll()
-            if app.repaint:
-                stdscr.clearok(True)
-                app.repaint = False
-            height, width = stdscr.getmaxyx()
-            cursor = _paint(curses, stdscr, app.frame(width, height), attrs, cursor)
-            app.keys(_read_keys(curses, stdscr, app.timeout()))
-        except KeyboardInterrupt:
-            app.key("ctrl-c")
+    decoder = KeyDecoder()
+    try:
+        sys.stdout.write("\x1b[?2004h")
+        sys.stdout.flush()
+        while app.running:
+            try:
+                app.poll()
+                if app.repaint:
+                    stdscr.clearok(True)
+                    app.repaint = False
+                height, width = stdscr.getmaxyx()
+                cursor = _paint(curses, stdscr, app.frame(width, height), attrs, cursor)
+                timeout = app.timeout()
+                if decoder.pending == ["\x1b"] and not decoder.pasting:
+                    timeout = min(timeout, 0.025) if timeout is not None else 0.025
+                app.keys(_read_keys(curses, stdscr, timeout, decoder))
+            except KeyboardInterrupt:
+                app.key("ctrl-c")
+    finally:
+        sys.stdout.write("\x1b[?2004l")
+        sys.stdout.flush()
 
 
 def _attributes(curses, color: bool) -> Dict[str, int]:  # pragma: no cover - needs a terminal
@@ -1525,16 +1536,66 @@ def key_names(curses, keys: Sequence) -> List[str]:
     return names
 
 
-def _read_keys(curses, stdscr, timeout: Optional[float]) -> List[str]:  # pragma: no cover
+class KeyDecoder:
+    """Decode input across reads, retaining bracketed-paste state."""
+
+    def __init__(self) -> None:
+        self.pending: List[Any] = []
+        self.pasting = False
+
+    def feed(self, curses, keys: Sequence, *, flush: bool = False) -> List[str]:
+        keys = self.pending + list(keys)
+        self.pending = []
+        names: List[str] = []
+        index = 0
+        while index < len(keys):
+            key = keys[index]
+            if key == "\x1b":
+                if index + 1 == len(keys) and not flush:
+                    self.pending = list(keys[index:])
+                    break
+                if index + 1 < len(keys) and keys[index + 1] in ("[", "O"):
+                    end = index + 2
+                    while end < len(keys) and _is_char(keys[end], "\x20", "\x3f"):
+                        end += 1
+                    if end == len(keys) and not flush:
+                        self.pending = list(keys[index:])
+                        break
+                    if end < len(keys) and _is_char(keys[end], "\x40", "\x7e"):
+                        final = keys[end]
+                        number = "".join(keys[index + 2 : end]).split(";")[0]
+                        if keys[index + 1] == "[" and final == "~" and number in ("200", "201"):
+                            self.pasting = number == "200"
+                        elif not self.pasting:
+                            names.extend(key_names(curses, keys[index : end + 1]))
+                        index = end + 1
+                        continue
+            if self.pasting:
+                if key in ("\n", "\r", "\t"):
+                    names.append(" ")
+                elif isinstance(key, str) and len(key) == 1 and key.isprintable():
+                    names.append(key)
+            else:
+                name = key_name(curses, key)
+                if name:
+                    names.append(name)
+            index += 1
+        return names
+
+
+def _read_keys(
+    curses, stdscr, timeout: Optional[float], decoder: KeyDecoder
+) -> List[str]:  # pragma: no cover
     stdscr.timeout(-1 if timeout is None else max(1, int(timeout * 1000)))
     try:
         keys = [stdscr.get_wch()]
     except curses.error:
-        return []
+        flush = decoder.pending == ["\x1b"] and not decoder.pasting
+        return decoder.feed(curses, [], flush=flush)
     stdscr.timeout(0)
     while len(keys) < 4096:
         try:
             keys.append(stdscr.get_wch())
         except curses.error:
             break
-    return key_names(curses, keys)
+    return decoder.feed(curses, keys)

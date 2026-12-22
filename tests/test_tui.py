@@ -133,6 +133,11 @@ class SuggestionTests(unittest.TestCase):
                     found = {s.skill for s in tui.suggest(SKILLS, text, limit=100)}
                     self.assertFalse(found & tui.NOT_SUGGESTED, text)
 
+    def test_edit_note_is_not_suggested(self):
+        found = tui.suggest(SKILLS, "change note", limit=100)
+        self.assertNotIn("edit-note", [suggestion.skill for suggestion in found])
+        self.assertNotIn("change note 2 to call dad", [suggestion.example for suggestion in found])
+
     def test_examples_starting_with_the_text_come_first(self):
         found = tui.suggest(FAKE_SKILLS, "conv")
         self.assertEqual(
@@ -442,12 +447,75 @@ class AppTests(AppTestCase):
         self.ask(app, "hello")
         self.assertIn("(speech unavailable: no voice)", app.frame(100, 24).text())
 
+    def test_speech_remains_cancellable_after_reply_is_shown(self):
+        entered = threading.Event()
+        release = threading.Event()
+        self.addCleanup(release.set)
+        stops = []
+
+        def speak(reply):
+            entered.set()
+            release.wait(5)
+
+        app = self.app(speak=speak, stop=lambda: (stops.append(1), release.set()))
+        app.submit("hello")
+        self.assertTrue(entered.wait(5))
+        app.poll()
+        self.assertIn("You said hello", app.frame(100, 24).text())
+        self.assertTrue(app.busy)
+        app.key("ctrl-c")
+        self.assertEqual(stops, [1])
+        self.assertTrue(app.settle(5))
+        self.assertFalse(app.busy)
+
+    def test_cancelled_request_done_does_not_clear_new_pending_request(self):
+        first_entered, second_entered = threading.Event(), threading.Event()
+        first_release, second_release = threading.Event(), threading.Event()
+        self.addCleanup(first_release.set)
+        self.addCleanup(second_release.set)
+
+        def respond(text):
+            if text == "first":
+                first_entered.set()
+                first_release.wait(5)
+            else:
+                second_entered.set()
+                second_release.wait(5)
+            return text
+
+        app = self.app(respond)
+        app.submit("first")
+        self.assertTrue(first_entered.wait(5))
+        app.key("ctrl-c")
+        app.submit("second")
+        first_release.set()
+        self.assertTrue(second_entered.wait(5))
+        app.poll()
+        self.assertTrue(app.busy)
+        app.key("ctrl-c")
+        second_release.set()
+        self.assertTrue(app.settle(5))
+        self.assertNotIn("jarvis \u203a second", app.frame(100, 24).text())
+
     def test_a_pasted_block_is_sent_once(self):
         asked = []
         app = self.app(lambda text: asked.append(text) or "ok")
         app.keys(list("line one") + ["enter"] + list("line two") + ["enter"])
         self.assertTrue(app.settle(5))
         self.assertEqual(asked, ["line one line two"])
+
+    def test_bracketed_paste_across_reads_does_not_submit(self):
+        asked = []
+        app = self.app(lambda text: asked.append(text) or "ok")
+        decoder = tui.KeyDecoder()
+        fake = types.SimpleNamespace()
+        for batch in ("\x1b[20", "0~" + "a" * 4095 + "\n", "next\tline\x1b[20", "1~"):
+            app.keys(decoder.feed(fake, list(batch)))
+            self.assertEqual(asked, [])
+        self.assertEqual(app.editor.text, "a" * 4095 + " next line")
+        app.keys(decoder.feed(fake, ["\r"]))
+        self.assertTrue(app.settle(5))
+        self.assertEqual(asked, ["a" * 4095 + " next line"])
 
     def test_a_long_reply_is_shown_from_its_question(self):
         reply = "\n".join(f"line {n}" for n in range(1, 61))
@@ -609,6 +677,18 @@ class KeyNameTests(unittest.TestCase):
             self.assertEqual(tui.key_names(fake, list(keys)), names, repr(keys))
         self.assertEqual(tui.key_names(fake, ["a", 259, "\x00"]), ["a", "up"])
 
+    def test_decoder_preserves_keys_and_flushes_a_standalone_escape(self):
+        fake = types.SimpleNamespace(KEY_UP=259)
+        decoder = tui.KeyDecoder()
+        self.assertEqual(decoder.feed(fake, ["\x1b"]), [])
+        self.assertEqual(decoder.feed(fake, [], flush=True), ["escape"])
+        self.assertEqual(decoder.feed(fake, list("\x1b[")), [])
+        self.assertEqual(decoder.feed(fake, []), [])
+        self.assertEqual(decoder.feed(fake, ["A", 259]), ["up", "up"])
+        self.assertEqual(
+            decoder.feed(fake, list("\x1b[200~a\x03\nb\x1b[201~")), ["a", " ", "b"]
+        )
+
 
 class FakeTerminal(io.StringIO):
     def isatty(self):
@@ -733,6 +813,16 @@ class TerminalTests(unittest.TestCase):
     def test_asks_and_leaves_in_a_real_terminal(self):
         self.wait_for("anything")
         os.write(self.master, b"calculate 6 * 7\r")
+        self.wait_for("42")
+        os.write(self.master, b"exit\r")
+        self.wait_for("Goodbye.")
+        self.assertEqual(self.process.wait(timeout=10), 0)
+
+    def test_bracketed_paste_spans_terminal_reads(self):
+        self.wait_for("anything")
+        os.write(self.master, b"\x1b[200~calculate 6 *\n")
+        self.wait_for("calculate")
+        os.write(self.master, b"7\x1b[201~\r")
         self.wait_for("42")
         os.write(self.master, b"exit\r")
         self.wait_for("Goodbye.")
