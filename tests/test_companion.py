@@ -4,7 +4,7 @@ from datetime import datetime
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from jarvis import muse
+from jarvis import companion
 from jarvis.assistant import Assistant
 from jarvis.memory import Memory
 from jarvis.skills import Skill, SkillRegistry
@@ -63,7 +63,7 @@ class RenameTests(unittest.TestCase):
         self.assertIn("cache", self.assistant.respond(joke))
         self.assertEqual(self.assistant.history[-1][0], joke)
         # A bare name with no comma is left alone, so "Friday workout" still works.
-        self.assertEqual(muse.strip_wake_name("Friday workout", self.assistant.memory), "Friday workout")
+        self.assertEqual(companion.strip_wake_name("Friday workout", self.assistant.memory), "Friday workout")
 
     def test_trailing_wake_candidate_does_not_override_a_nonconversation_match(self):
         self.assistant.respond("call yourself Friday")
@@ -90,23 +90,23 @@ class RenameTests(unittest.TestCase):
         )
 
     def test_rejects_unusable_names(self):
-        self.assertIsNone(muse.clean_name("me"))
-        self.assertIsNone(muse.clean_name("x" * 40))
-        self.assertIsNone(muse.clean_name("<b>!"))
-        self.assertEqual(muse.clean_name("R2D2"), "R2D2")
-        self.assertEqual(muse.clean_name("mister jolly"), "Mister Jolly")
-        self.assertEqual(muse.clean_name("Agrippa from now on"), "Agrippa")
+        self.assertIsNone(companion.clean_name("me"))
+        self.assertIsNone(companion.clean_name("x" * 40))
+        self.assertIsNone(companion.clean_name("<b>!"))
+        self.assertEqual(companion.clean_name("R2D2"), "R2D2")
+        self.assertEqual(companion.clean_name("mister jolly"), "Mister Jolly")
+        self.assertEqual(companion.clean_name("Agrippa from now on"), "Agrippa")
 
     def test_naming_it_jarvis_resets(self):
         self.assistant.respond("call yourself Friday")
         self.assertIn("original name", self.assistant.respond("call yourself Jarvis"))
-        self.assertIsNone(self.assistant.memory.get(muse.NAME_KEY))
+        self.assertIsNone(self.assistant.memory.get(companion.NAME_KEY))
 
     def test_name_persists_to_memory_file(self):
         with TemporaryDirectory() as tmp:
             path = Path(tmp) / "memory.json"
             make_assistant(Memory(path)).respond("call yourself Agrippa")
-            self.assertEqual(json.loads(path.read_text())[muse.NAME_KEY], "Agrippa")
+            self.assertEqual(json.loads(path.read_text())[companion.NAME_KEY], "Agrippa")
             self.assertEqual(make_assistant(Memory(path)).name, "Agrippa")
 
 
@@ -119,42 +119,43 @@ class AvatarTests(unittest.TestCase):
             with self.subTest(phrase=phrase):
                 self.assertEqual(skill_for(self.assistant, phrase), "avatar")
         reply = self.assistant.respond("show your avatar")
-        self.assertIn(muse.draw_avatar(), reply)
-        self.assertIn("a cream companion, looking happy", reply)
+        self.assertIn(companion.draw_avatar(), reply)
+        self.assertIn("a navy companion, looking happy", reply)
 
     def test_customise_colour_outfit_and_expression(self):
         self.assistant.respond("make your avatar blue")
         self.assistant.respond("wear a top hat")
         reply = self.assistant.respond("look sleepy")
         self.assertEqual(
-            muse.avatar_settings(self.assistant.memory),
+            companion.avatar_settings(self.assistant.memory),
             {"colour": "blue", "outfit": "top hat", "expression": "sleepy"},
         )
-        self.assertIn(muse.draw_avatar("blue", "top hat", "sleepy"), reply)
+        self.assertIn(companion.draw_avatar("blue", "top hat", "sleepy"), reply)
         self.assistant.respond("dress up as a king")
-        self.assertEqual(muse.avatar_settings(self.assistant.memory)["outfit"], "crown")
+        self.assertEqual(companion.avatar_settings(self.assistant.memory)["outfit"], "crown")
         self.assistant.respond("change your outfit to toga")
-        self.assertEqual(muse.avatar_settings(self.assistant.memory)["outfit"], "toga and laurel wreath")
+        self.assertEqual(companion.avatar_settings(self.assistant.memory)["outfit"], "toga and laurel wreath")
         self.assistant.respond("take off your hat")
-        self.assertEqual(muse.avatar_settings(self.assistant.memory)["outfit"], "none")
+        self.assertEqual(companion.avatar_settings(self.assistant.memory)["outfit"], "none")
         self.assistant.respond("show me a surprised face")
-        self.assertEqual(muse.avatar_settings(self.assistant.memory)["expression"], "surprised")
+        self.assertEqual(companion.avatar_settings(self.assistant.memory)["expression"], "surprised")
         self.assertIn("cannot be that colour", self.assistant.respond("change your avatar colour to plaid"))
         self.assistant.respond("reset your avatar")
-        self.assertEqual(muse.avatar_settings(self.assistant.memory), muse.DEFAULT_AVATAR)
+        self.assertEqual(companion.avatar_settings(self.assistant.memory), companion.DEFAULT_AVATAR)
 
     def test_redesign_cycles_through_presets(self):
         self.assistant.respond("redesign your avatar")
-        self.assertEqual(muse.avatar_settings(self.assistant.memory), muse.PRESETS[0])
+        self.assertEqual(companion.avatar_settings(self.assistant.memory), companion.PRESETS[0])
         self.assistant.respond("give yourself a makeover")
-        self.assertEqual(muse.avatar_settings(self.assistant.memory), muse.PRESETS[1])
+        self.assertEqual(companion.avatar_settings(self.assistant.memory), companion.PRESETS[1])
 
     def test_every_look_draws_ascii(self):
-        for outfit in muse.OUTFITS:
-            for expression in muse.EXPRESSIONS:
-                art = muse.draw_avatar("cream", outfit, expression)
+        for outfit in companion.OUTFITS:
+            for expression in companion.EXPRESSIONS:
+                art = companion.draw_avatar("navy", outfit, expression)
                 self.assertTrue(art.isascii())
-                self.assertIn(".-\"\"\"\"\"-.", art)
+                self.assertIn(".-=====-.", art)
+                self.assertIn("(O)", art)
 
     def test_options(self):
         reply = self.assistant.respond("avatar options")
@@ -168,9 +169,9 @@ class PersonalityAndProactivityTests(unittest.TestCase):
 
     def test_personality_changes_greeting(self):
         self.assertIn("Personality set to playful", self.assistant.respond("be more playful"))
-        self.assertIn(muse.PERSONALITIES["playful"][0], self.assistant.respond("hello"))
+        self.assertIn(companion.PERSONALITIES["playful"][0], self.assistant.respond("hello"))
         self.assistant.respond("set your personality to professional")
-        self.assertEqual(muse.personality_of(self.assistant.memory), "formal")
+        self.assertEqual(companion.personality_of(self.assistant.memory), "formal")
         self.assertIn("formal", self.assistant.respond("what's your personality?"))
         self.assistant.respond("reset your personality")
         self.assertEqual(
@@ -179,15 +180,15 @@ class PersonalityAndProactivityTests(unittest.TestCase):
         )
 
     def test_proactivity_levels(self):
-        self.assertEqual(muse.proactivity_of(self.assistant.memory), "medium")
+        self.assertEqual(companion.proactivity_of(self.assistant.memory), "medium")
         self.assistant.respond("be more proactive")
-        self.assertEqual(muse.proactivity_of(self.assistant.memory), "high")
+        self.assertEqual(companion.proactivity_of(self.assistant.memory), "high")
         self.assistant.respond("be more proactive")
-        self.assertEqual(muse.proactivity_of(self.assistant.memory), "high")
+        self.assertEqual(companion.proactivity_of(self.assistant.memory), "high")
         self.assistant.respond("set your proactivity to low")
-        self.assertEqual(muse.proactivity_of(self.assistant.memory), "low")
+        self.assertEqual(companion.proactivity_of(self.assistant.memory), "low")
         self.assistant.respond("stop making suggestions")
-        self.assertEqual(muse.proactivity_of(self.assistant.memory), "off")
+        self.assertEqual(companion.proactivity_of(self.assistant.memory), "off")
         self.assertIn("proactivity is off", self.assistant.respond("how proactive are you?"))
 
     def test_greeting_offers_suggestions_by_proactivity(self):
@@ -213,7 +214,7 @@ class FoodTests(unittest.TestCase):
         self.assistant.respond("Priya's vegan and gluten-free")
         self.assistant.respond("I am lactose intolerant")
         self.assistant.respond("remember that Jo can't eat gluten")
-        stored = muse.dietary_restrictions(self.assistant.memory)
+        stored = companion.dietary_restrictions(self.assistant.memory)
         self.assertEqual(stored["alex"]["diets"], ["nut-free", "shellfish-free"])
         self.assertEqual(stored["priya"]["diets"], ["vegan", "gluten-free"])
         self.assertEqual(stored["me"]["diets"], ["dairy-free"])
@@ -223,7 +224,7 @@ class FoodTests(unittest.TestCase):
         self.assertIn("chickpea and spinach curry", self.assistant.respond("what can Priya eat?"))
         self.assertIn("Alex is nut-free", self.assistant.respond("what are Alex's dietary restrictions?"))
         self.assertIn("no longer remember Jo", self.assistant.respond("forget Jo's diet"))
-        self.assertNotIn("jo", muse.dietary_restrictions(self.assistant.memory))
+        self.assertNotIn("jo", companion.dietary_restrictions(self.assistant.memory))
 
     def test_dinner_party_respects_every_guest(self):
         self.assistant.respond("Sam is vegetarian")
@@ -234,12 +235,12 @@ class FoodTests(unittest.TestCase):
         self.assertIn("Main: chickpea and spinach curry", reply)
         self.assertIn("Dessert: fruit salad with mint", reply)
         self.assertIn('"Hi Sam and Priya!', reply)
-        for name in self.assistant.memory.get_session(muse.MENU_SESSION_KEY):
-            recipe = muse.find_recipe(name)
-            self.assertTrue(muse._recipe_fits(recipe, ["vegan", "gluten-free"]), name)
+        for name in self.assistant.memory.get_session(companion.MENU_SESSION_KEY):
+            recipe = companion.find_recipe(name)
+            self.assertTrue(companion._recipe_fits(recipe, ["vegan", "gluten-free"]), name)
         added = self.assistant.respond("add the menu to my grocery list")
         self.assertIn("chickpeas", added)
-        self.assertIn("chickpeas", muse.grocery_list(self.assistant.memory))
+        self.assertIn("chickpeas", companion.grocery_list(self.assistant.memory))
 
     def test_dinner_party_without_restrictions(self):
         reply = self.assistant.respond("plan a dinner party for Sam")
@@ -286,12 +287,12 @@ class FoodTests(unittest.TestCase):
         self.assistant.respond("add eggs, milk and bread to my shopping list")
         self.assertIn("Already on it: eggs", self.assistant.respond("add eggs to my grocery list"))
         self.assistant.respond("remove milk from my grocery list")
-        self.assertEqual(muse.grocery_list(self.assistant.memory), ["eggs", "bread"])
+        self.assertEqual(companion.grocery_list(self.assistant.memory), ["eggs", "bread"])
         self.assistant.respond("turn the pancakes recipe into a grocery list")
-        self.assertIn("baking powder", muse.grocery_list(self.assistant.memory))
+        self.assertIn("baking powder", companion.grocery_list(self.assistant.memory))
         self.assertIn("1. eggs", self.assistant.respond("what's on my grocery list?"))
         self.assistant.respond("clear my grocery list")
-        self.assertEqual(muse.grocery_list(self.assistant.memory), [])
+        self.assertEqual(companion.grocery_list(self.assistant.memory), [])
 
     def test_recipes(self):
         self.assertIn("arborio rice", self.assistant.respond("recipe for mushroom risotto"))
@@ -313,7 +314,7 @@ class FoodTests(unittest.TestCase):
         self.assertIn("- dinner: pasta", reply)
         self.assertIn("not logged any meals yesterday", self.assistant.respond("what did I eat yesterday?"))
         self.assistant.respond("clear my meal log")
-        self.assertIsNone(self.assistant.memory.get(muse.MEALS_KEY))
+        self.assertIsNone(self.assistant.memory.get(companion.MEALS_KEY))
 
     def test_prefixed_meal_entries_preserve_food(self):
         cases = (

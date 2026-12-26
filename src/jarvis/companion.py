@@ -1,11 +1,10 @@
-"""Muse-style personal agent features for Jarvis.
+"""Personal companion features for Jarvis.
 
-Meta's Muse agent (2026) lets people rename their agent, dress up a cute,
-customisable avatar, tune its personality and how proactive it is, and lean
-on it for everyday life: it remembers friends' dietary restrictions, turns
-recipes into grocery lists, plans dinner-party menus, logs meals and offers
-suggestions unprompted. This module brings those ideas to Jarvis, offline and
-backed by the JSON memory you own.
+Rename Jarvis, dress up its armoured hero avatar, tune its personality and
+how proactive it is, and lean on it for everyday life: it remembers friends'
+dietary restrictions, turns recipes into grocery lists, plans dinner-party
+menus, logs meals and offers suggestions unprompted. Everything works offline
+and is backed by the JSON memory you own.
 
 Everything here is plain data plus small helpers; the skills in
 ``jarvis/skills.py`` call the ``handle_*`` functions.
@@ -199,7 +198,7 @@ COLOURS: Tuple[str, ...] = (
 )
 COLOUR_ALIASES = {"gray": "grey", "violet": "purple", "turquoise": "teal", "golden": "gold"}
 
-DEFAULT_AVATAR = {"colour": "cream", "outfit": "none", "expression": "happy"}
+DEFAULT_AVATAR = {"colour": "navy", "outfit": "none", "expression": "happy"}
 
 #: Ready-made looks that "redesign your avatar" cycles through.
 PRESETS: Tuple[Dict[str, str], ...] = (
@@ -247,22 +246,23 @@ def avatar_settings(memory) -> Dict[str, str]:
     return settings
 
 
-def draw_avatar(colour: str = "cream", outfit: str = "none", expression: str = "happy") -> str:
-    """Return the cute ASCII avatar wearing ``outfit`` with ``expression``."""
+def draw_avatar(colour: str = "navy", outfit: str = "none", expression: str = "happy") -> str:
+    """Return the armoured ASCII avatar wearing ``outfit`` with ``expression``."""
 
     left, right, mouth, extra = EXPRESSIONS.get(expression, EXPRESSIONS["happy"])
     hat, neck, eyes = OUTFITS.get(outfit, OUTFITS["none"])
     if eyes:
         left, right = eyes
     head = [
-        "     .-\"\"\"\"\"-.",
-        f"    /  {left}   {right}  \\{extra}",
-        f"   |  o  {mouth}  o  |",
-        "    \\         /",
+        "     .-=====-.",
+        "    /  _____  \\",
+        f"   | [ {left}   {right} ] |{extra}",
+        f"   |  \\  {mouth}  /  |",
+        "    \\  '---'  /",
         "     '-.___.-'",
     ]
     body = [neck] if neck else []
-    body += ["      /|   |\\", "     (_|   |_)", "       d   b"]
+    body += ["     _/|(O)|\\_", "    (_ |   | _)", "       d   b"]
     return "\n".join([*hat, *head, *body])
 
 

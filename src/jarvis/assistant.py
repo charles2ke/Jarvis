@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Callable, List, Optional
 
-from jarvis import muse, websearch
+from jarvis import companion, websearch
 from jarvis.memory import Memory
 from jarvis.nl import normalize
 from jarvis.skills import (
@@ -62,8 +62,8 @@ class Assistant:
     def name(self) -> str:
         """The name chosen with 'call yourself ...', else the constructor's."""
 
-        chosen = self.memory.get(muse.NAME_KEY)
-        return muse.assistant_name(self.memory) if chosen else self._default_name
+        chosen = self.memory.get(companion.NAME_KEY)
+        return companion.assistant_name(self.memory) if chosen else self._default_name
 
     def greet(self) -> str:
         user = self.memory.get("user_name")
@@ -73,7 +73,7 @@ class Assistant:
             " Type 'help' to see what I can do, 'help <topic>' to narrow it down,"
             " or 'exit' to leave."
         )
-        ideas = muse.greeting_suggestions(self.memory, self._context.now())
+        ideas = companion.greeting_suggestions(self.memory, self._context.now())
         if ideas:
             greeting += "\n" + "\n".join(f"Suggestion: {idea}" for idea in ideas)
         return greeting
@@ -84,7 +84,7 @@ class Assistant:
         text = (message or "").strip()
         if not text:
             return "I am listening."
-        text = muse.strip_wake_name(text, self.memory)
+        text = companion.strip_wake_name(text, self.memory)
         self._context.text = text
         resolved = self._resolve(text)
         if resolved is None:

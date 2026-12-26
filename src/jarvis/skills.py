@@ -64,7 +64,7 @@ from jarvis.braille import (
 from jarvis.calculator import CalculationError, calculate, format_number
 from jarvis.cloud import CloudSessionError, ask_cloud
 from jarvis.cua import CuaError, actions_chart as cua_actions_chart, execute as cua_execute
-from jarvis import maritime, muse
+from jarvis import companion, maritime
 from jarvis.memory import Memory
 from jarvis.nl import normalize, number_to_words, words_to_number
 from jarvis import poetry
@@ -171,10 +171,10 @@ FALLBACK_RESPONSE = (
 
 def _greeting(match: Match[str], context: SkillContext) -> str:
     name = context.memory.get("user_name")
-    me = muse.assistant_name(context.memory)
-    personality = muse.personality_of(context.memory)
+    me = companion.assistant_name(context.memory)
+    personality = companion.personality_of(context.memory)
     if personality != "friendly":
-        line = muse.greeting_line(context.memory)
+        line = companion.greeting_line(context.memory)
         return f"Hello {name}. {line}" if name else f"Hello. I am {me}. {line}"
     if name:
         return f"Hello {name}. How can I help you today?"
@@ -2304,14 +2304,14 @@ def _about_jarvis(match: Match[str], context: SkillContext) -> str:
 
     groups = match.groupdict()
     count = len(context.registry)
-    me = muse.assistant_name(context.memory)
+    me = companion.assistant_name(context.memory)
     how = (
         f"I match what you type against {count} skills and answer with the first "
         "one that fits"
     )
     if groups.get("version"):
         return f"I am {me} (Jarvis version {__version__}), with {count} skills." if (
-            me != muse.DEFAULT_NAME
+            me != companion.DEFAULT_NAME
         ) else f"I am Jarvis version {__version__}, with {count} skills."
     if groups.get("nature"):
         skills = (
@@ -2341,8 +2341,8 @@ def _about_jarvis(match: Match[str], context: SkillContext) -> str:
             "projects/, with Node.js. Say 'help' to see my skills."
         )
     renamed = (
-        f" You renamed me; my original name is {muse.DEFAULT_NAME}."
-        if me != muse.DEFAULT_NAME
+        f" You renamed me; my original name is {companion.DEFAULT_NAME}."
+        if me != companion.DEFAULT_NAME
         else ""
     )
     return (
@@ -3193,12 +3193,12 @@ _DIET_PREFIX = (
     r"|just\s+so\s+you\s+know,?\s+)?"
 )
 _DIET_LIST = (
-    rf"(?P<diets>(?:{muse.DIET_WORDS})(?:(?:\s*,\s*(?:and\s+)?|\s+and\s+)"
-    rf"(?:{muse.DIET_WORDS}))*)"
+    rf"(?P<diets>(?:{companion.DIET_WORDS})(?:(?:\s*,\s*(?:and\s+)?|\s+and\s+)"
+    rf"(?:{companion.DIET_WORDS}))*)"
 )
 _ALLERGEN_LIST = (
-    rf"(?P<allergens>(?:{muse.ALLERGEN_WORDS})(?:(?:\s*,\s*(?:and\s+)?|\s+(?:and|or)\s+)"
-    rf"(?:{muse.ALLERGEN_WORDS}))*)"
+    rf"(?P<allergens>(?:{companion.ALLERGEN_WORDS})(?:(?:\s*,\s*(?:and\s+)?|\s+(?:and|or)\s+)"
+    rf"(?:{companion.ALLERGEN_WORDS}))*)"
 )
 _DINNER_TAIL = (
     r"(?:\s+(?:for|with)\s+(?P<guests>.+?))?"
@@ -3642,7 +3642,7 @@ def build_default_registry(memory: Optional[Memory] = None) -> SkillRegistry:
                     r"|(?:i'?ll|i\s+will|i'?d\s+like\s+to|i\s+want\s+to|let\s+me|can\s+i|may\s+i)"
                     r"\s+call\s+you|(?:from\s+now\s+on|henceforth),?\s+(?:your\s+name\s+is"
                     r"|i'?ll\s+call\s+you)|(?:i\s+(?:will\s+)?)?name\s+you)\s+"
-                    + muse.NAME_PATTERN
+                    + companion.NAME_PATTERN
                     + r"(?:,?\s+(?:please|instead|from\s+now\s+on))*" + _END,
                     r"^\s*(?:please\s+)?(?P<reset>reset|restore|forget)\s+your\s+(?:own\s+)?name"
                     + _END,
@@ -3652,13 +3652,13 @@ def build_default_registry(memory: Optional[Memory] = None) -> SkillRegistry:
                     r"(?:original|old|default|real)\s+name" + _END,
                     r"^\s*(?P<ask>what\s+did\s+i\s+(?:name|call)\s+you)" + _END,
                 ],
-                handler=muse.handle_name,
+                handler=companion.handle_name,
                 examples=["call yourself Friday", "reset your name"],
             ),
             Skill(
                 name="avatar",
                 description=(
-                    "Show Jarvis's cute avatar and dress it up: colour, outfit and facial "
+                    "Show Jarvis's armoured hero avatar and dress it up: colour, outfit and facial "
                     "expression, or a whole new look."
                 ),
                 patterns=[
@@ -3675,24 +3675,24 @@ def build_default_registry(memory: Optional[Memory] = None) -> SkillRegistry:
                     r"(?:look|makeover)" + _END,
                     _VERBATIM_POLITE
                     + r"(?:make|turn|paint|colou?r)\s+(?:your\s+avatar|yourself)\s+(?P<colour>"
-                    + muse.COLOUR_WORDS + r")" + _END,
+                    + companion.COLOUR_WORDS + r")" + _END,
                     _VERBATIM_POLITE
                     + r"(?:change|set|switch)\s+your\s+(?:avatar'?s?\s+)?colou?r\s+to\s+"
                     r"(?P<colour>[a-z]+)" + _END,
                     _VERBATIM_POLITE
                     + r"(?:wear|put\s+on|try\s+on|dress\s+(?:up\s+)?(?:in|as)"
                     r"|dress\s+yourself\s+(?:up\s+)?(?:in|as))\s+(?:a\s+|an\s+|your\s+|the\s+"
-                    r"|some\s+)?(?P<outfit>" + muse.OUTFIT_WORDS + r")" + _END,
+                    r"|some\s+)?(?P<outfit>" + companion.OUTFIT_WORDS + r")" + _END,
                     _VERBATIM_POLITE
                     + r"(?:change|set|switch)\s+your\s+(?:outfit|attire|clothes|costume)\s+to\s+"
                     r"(?:a\s+|an\s+)?(?P<outfit>[a-z' -]+?)" + _END,
                     _VERBATIM_POLITE
                     + r"(?:look\s+|make\s+(?:your\s+)?(?:avatar|face)\s+(?:look\s+)?"
                     r"|change\s+your\s+(?:expression|face)\s+to\s+(?:look\s+)?)(?P<expression>"
-                    + muse.EXPRESSION_WORDS + r")" + _END,
+                    + companion.EXPRESSION_WORDS + r")" + _END,
                     _VERBATIM_POLITE
                     + r"(?:show(?:\s+me)?|make|pull)\s+(?:a|an|your)\s+(?P<expression>"
-                    + muse.EXPRESSION_WORDS + r")\s+face" + _END,
+                    + companion.EXPRESSION_WORDS + r")\s+face" + _END,
                     r"^\s*(?:(?:can|could)\s+(?:i|you)\s+)?(?:please\s+)?(?:show|let\s+me\s+see|see)"
                     r"\s+(?:me\s+)?(?:your|the)\s+(?:avatar|face|look|profile)" + _END,
                     r"^\s*(?:what\s+do\s+you\s+look\s+like|show\s+(?:me\s+)?yourself"
@@ -3700,7 +3700,7 @@ def build_default_registry(memory: Optional[Memory] = None) -> SkillRegistry:
                     r"|(?:how\s+(?:can|do)\s+i\s+)?(?:customi[sz]e|personali[sz]e)\s+"
                     r"(?:you|yourself|jarvis))" + _END,
                 ],
-                handler=muse.handle_avatar,
+                handler=companion.handle_avatar,
                 examples=["show your avatar", "wear a top hat", "make your avatar blue"],
             ),
             Skill(
@@ -3709,16 +3709,16 @@ def build_default_registry(memory: Optional[Memory] = None) -> SkillRegistry:
                 patterns=[
                     _VERBATIM_POLITE
                     + r"(?:set|change|switch)\s+your\s+personality\s+to\s+(?:be\s+)?"
-                    r"(?:a\s+|an\s+|more\s+)?(?P<personality>" + muse.PERSONALITY_WORDS + r")"
+                    r"(?:a\s+|an\s+|more\s+)?(?P<personality>" + companion.PERSONALITY_WORDS + r")"
                     + _END,
                     _VERBATIM_POLITE
                     + r"(?:be|act)\s+(?:a\s+(?:bit|little)\s+|much\s+)?more\s+(?P<personality>"
-                    + muse.PERSONALITY_WORDS + r")" + _END,
+                    + companion.PERSONALITY_WORDS + r")" + _END,
                     r"^\s*(?:please\s+)?(?P<reset>reset)\s+your\s+personality" + _END,
                     r"^\s*(?:what(?:'s|\s+is)\s+your\s+personality|describe\s+your\s+personality"
                     r"|what\s+personalit(?:y|ies)\s+(?:can|do)\s+you\s+have)" + _END,
                 ],
-                handler=muse.handle_personality,
+                handler=companion.handle_personality,
                 examples=["be more playful", "set your personality to calm"],
             ),
             Skill(
@@ -3740,7 +3740,7 @@ def build_default_registry(memory: Optional[Memory] = None) -> SkillRegistry:
                     r"^\s*(?:how\s+proactive\s+are\s+you|(?:what(?:'s|\s+is)\s+your\s+)?"
                     r"proactivity(?:\s+level)?)" + _END,
                 ],
-                handler=muse.handle_proactivity,
+                handler=companion.handle_proactivity,
                 examples=["set your proactivity to high", "be less proactive"],
             ),
             Skill(
@@ -3756,7 +3756,7 @@ def build_default_registry(memory: Optional[Memory] = None) -> SkillRegistry:
                     r"^\s*(?:give\s+me\s+|make\s+)?(?:some\s+|a\s+)?suggestions?" + _END,
                     r"^\s*suggest\s+something" + _END,
                 ],
-                handler=muse.handle_suggestions,
+                handler=companion.handle_suggestions,
                 examples=["any suggestions?"],
             ),
             Skill(
@@ -3769,14 +3769,14 @@ def build_default_registry(memory: Optional[Memory] = None) -> SkillRegistry:
                     r"^\s*(?:(?:show|give|tell)\s+(?:me\s+)?)?(?:the\s+|a\s+)?recipe\s+for\s+"
                     r"(?:a\s+|an\s+|some\s+)?(?P<dish>.+?)" + _END,
                     r"^\s*how\s+(?:do\s+(?:i|you)|to|can\s+i)\s+(?:make|cook|bake)\s+"
-                    r"(?:a\s+|an\s+|some\s+|the\s+)?(?P<dish>" + muse.RECIPE_WORDS + r")" + _END,
+                    r"(?:a\s+|an\s+|some\s+|the\s+)?(?P<dish>" + companion.RECIPE_WORDS + r")" + _END,
                     r"^\s*(?:(?:list|show)\s+(?:me\s+)?)?(?:all\s+)?(?:your\s+|the\s+|some\s+)?"
-                    r"(?:(?P<diet>" + muse.DIET_WORDS + r")\s+)?(?:(?P<course>breakfast|starter"
+                    r"(?:(?P<diet>" + companion.DIET_WORDS + r")\s+)?(?:(?P<course>breakfast|starter"
                     r"|main|dessert)s?\s+)?recipes(?:\s+do\s+you\s+(?:have|know))?" + _END,
                     r"^\s*(?:(?:show|open)\s+(?:me\s+)?)?(?:your\s+)?recipe\s+book" + _END,
-                    r"^\s*(?:the\s+)?(?P<dish>" + muse.RECIPE_WORDS + r")\s+recipe" + _END,
+                    r"^\s*(?:the\s+)?(?P<dish>" + companion.RECIPE_WORDS + r")\s+recipe" + _END,
                 ],
-                handler=muse.handle_recipes,
+                handler=companion.handle_recipes,
                 examples=["recipe for mushroom risotto", "vegan recipes"],
             ),
             Skill(
@@ -3813,7 +3813,7 @@ def build_default_registry(memory: Optional[Memory] = None) -> SkillRegistry:
                     + _GROCERY_LIST + _END,
                     r"^\s*what\s+do\s+i\s+need\s+to\s+buy" + _END,
                 ],
-                handler=muse.handle_groceries,
+                handler=companion.handle_groceries,
                 examples=["add eggs and milk to my grocery list", "show my grocery list"],
             ),
             Skill(
@@ -3839,7 +3839,7 @@ def build_default_registry(memory: Optional[Memory] = None) -> SkillRegistry:
                     r"^\s*(?:(?:show|list)\s+(?:me\s+)?)?(?:my\s+)?(?:meal\s+log|meals|food\s+log"
                     r"|food\s+diary)(?:\s+(?:for\s+)?(?P<day>today|yesterday))?" + _END,
                 ],
-                handler=muse.handle_meals,
+                handler=companion.handle_meals,
                 examples=["I had porridge for breakfast", "what did I eat today?"],
             ),
             Skill(
@@ -3849,37 +3849,37 @@ def build_default_registry(memory: Optional[Memory] = None) -> SkillRegistry:
                     "dinner-party planning."
                 ),
                 patterns=[
-                    r"^\s*(?:please\s+)?(?P<forget>forget|delete|remove|clear)\s+" + muse.PERSON_PATTERN
+                    r"^\s*(?:please\s+)?(?P<forget>forget|delete|remove|clear)\s+" + companion.PERSON_PATTERN
                     + r"'s?\s+(?:dietary\s+(?:restrictions|requirements|needs)|diet|allergies)"
                     + _END,
                     r"^\s*(?:(?:show|list)\s+(?:me\s+)?)?(?:all\s+)?(?:my\s+)?(?:friends'?\s+"
                     r"|everyone'?s\s+)?(?P<list>dietary\s+(?:restrictions|requirements|needs)"
                     r"|allergies)" + _END,
                     r"^\s*(?P<list>who\s+has\s+(?:dietary\s+restrictions|allergies))" + _END,
-                    r"^\s*(?P<ask>what)\s+can(?:'?t|not)?\s+" + muse.PERSON_PATTERN + r"\s+eat"
+                    r"^\s*(?P<ask>what)\s+can(?:'?t|not)?\s+" + companion.PERSON_PATTERN + r"\s+eat"
                     + _END,
-                    r"^\s*(?P<ask>what\s+(?:are|is))\s+" + muse.PERSON_PATTERN
+                    r"^\s*(?P<ask>what\s+(?:are|is))\s+" + companion.PERSON_PATTERN
                     + r"'s?\s+(?:dietary\s+(?:restrictions|requirements|needs)|diet|allergies)"
                     + _END,
-                    r"^\s*(?P<ask>does)\s+" + muse.PERSON_PATTERN
+                    r"^\s*(?P<ask>does)\s+" + companion.PERSON_PATTERN
                     + r"\s+have\s+any\s+(?:dietary\s+restrictions|allergies)" + _END,
-                    _DIET_PREFIX + muse.PERSON_PATTERN
+                    _DIET_PREFIX + companion.PERSON_PATTERN
                     + r"(?:\s+(?:is|are)|'s)\s+(?:also\s+)?(?:a\s+|an\s+)?(?:strict\s+)?"
                     + _DIET_LIST + r"(?:\s+now)?" + _END,
                     _DIET_PREFIX + r"(?P<who>i)(?:\s+am|'m|m)\s+(?:also\s+)?(?:a\s+|an\s+)?"
                     r"(?:strict\s+)?" + _DIET_LIST + r"(?:\s+now)?" + _END,
-                    _DIET_PREFIX + muse.PERSON_PATTERN
+                    _DIET_PREFIX + companion.PERSON_PATTERN
                     + r"(?:\s+(?:is|are)|'s)\s+(?:also\s+|severely\s+|very\s+)?allergic\s+to\s+"
                     + _ALLERGEN_LIST + _END,
                     _DIET_PREFIX + r"(?P<who>i)(?:\s+am|'m|m)\s+(?:also\s+|severely\s+|very\s+)?"
                     r"allergic\s+to\s+" + _ALLERGEN_LIST + _END,
-                    _DIET_PREFIX + muse.PERSON_PATTERN
+                    _DIET_PREFIX + companion.PERSON_PATTERN
                     + r"\s+(?:can'?t|cannot|can\s+not|doesn'?t|does\s+not|won'?t)\s+(?:eat|have)"
                     r"\s+(?:any\s+)?" + _ALLERGEN_LIST + _END,
                     _DIET_PREFIX + r"(?P<who>i)\s+(?:can'?t|cannot|can\s+not|don'?t|do\s+not"
                     r"|won'?t)\s+(?:eat|have)\s+(?:any\s+)?" + _ALLERGEN_LIST + _END,
                 ],
-                handler=muse.handle_diets,
+                handler=companion.handle_diets,
                 examples=["Sam is vegetarian", "Alex is allergic to nuts", "list dietary restrictions"],
             ),
             Skill(
@@ -3897,7 +3897,7 @@ def build_default_registry(memory: Optional[Memory] = None) -> SkillRegistry:
                     r"menu\s+for\s+(?:my\s+|a\s+|the\s+)?dinner(?:\s+party)?" + _DINNER_TAIL,
                     r"^\s*(?:a\s+)?dinner\s+party\s+menu" + _DINNER_TAIL,
                 ],
-                handler=muse.handle_dinner_party,
+                handler=companion.handle_dinner_party,
                 examples=["plan a dinner party for Sam and Alex on Saturday"],
             ),
             Skill(

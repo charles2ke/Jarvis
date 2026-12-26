@@ -1,6 +1,6 @@
 # jarvis
 
-<p align="center"><img src="site/assets/avatar.svg" width="120" height="120" alt="Jarvis's avatar: a cute, cream-coloured round companion with rosy cheeks"></p>
+<p align="center"><img src="site/assets/avatar.svg" width="120" height="120" alt="Jarvis's avatar: a steel-blue armoured helmet with a glowing visor and orange fins"></p>
 
 Personal AI Companion — a small, dependency-free assistant you can run from your
 terminal.
@@ -33,7 +33,7 @@ take as long as that service or subprocess does.
 - [Time, dates and world clocks](#time-dates-and-world-clocks)
 - [Everyday maths and percentages](#everyday-maths-and-percentages)
 - [Small talk, names and notes](#small-talk-names-and-notes)
-- [Muse companion: your name, avatar and dinner parties](#muse-companion-your-name-avatar-and-dinner-parties)
+- [Companion: your name, avatar and dinner parties](#companion-your-name-avatar-and-dinner-parties)
 - [Poetry](#poetry)
 - [World knowledge](#world-knowledge)
 - [Traffic signs around the world](#traffic-signs-around-the-world)
@@ -123,10 +123,10 @@ Useful flags:
 Memory is a single JSON file (`~/.jarvis/memory.json` by default) holding what
 you asked Jarvis to keep — your name, your notes, your knowledge sources and
 your paper-trading portfolio (`paper_portfolio`) and the text to speech voice
-you chose (`voice`), and the Muse companion settings (`assistant_name`,
+you chose (`voice`), and the companion settings (`assistant_name`,
 `avatar`, `avatar_preset`, `personality`, `proactivity`, `grocery_list`,
 `meal_log` and `dietary_restrictions`; see
-[Muse companion](#muse-companion-your-name-avatar-and-dinner-parties)) —
+[Companion](#companion-your-name-avatar-and-dinner-parties)) —
 plus one internal counter, `support_tip_index`, which `emotional-support` uses
 to rotate through its coping suggestions. Deleting the file clears what is
 stored, but a later normal run writes it again; run with `--no-memory` to keep
@@ -175,7 +175,7 @@ matched in is defined in `src/jarvis/skills.py`.
 | self-care | `how do I take care of myself` |
 | uplift | `cheer me up` |
 
-### Muse companion
+### Companion
 
 | Skill | Example |
 | --- | --- |
@@ -461,9 +461,9 @@ variable. The reply says "about" whenever it had to round.
   ignoring case, so `milk` finds `buy oat milk` but `parking` does not find
   `parked`.
 
-## Muse companion: your name, avatar and dinner parties
+## Companion: your name, avatar and dinner parties
 
-These skills bring the everyday features of Meta's Muse companion to Jarvis.
+These skills make Jarvis a personal companion for everyday life.
 They work offline and keep what they learn in your memory file.
 
 - **Rename Jarvis** — `call yourself Friday`, `rename yourself to Agrippa` or
@@ -473,9 +473,9 @@ They work offline and keep what they learn in your memory file.
   without a greeting or a comma is left alone, so `Friday workout` still plans a
   workout. `reset your name` (or `call yourself Jarvis`) goes back to Jarvis.
   `call me ...` still sets *your* name.
-- **A cute avatar** — Jarvis has a round, rosy-cheeked avatar
-  ([`site/assets/avatar.svg`](site/assets/avatar.svg)), and in the terminal
-  `show your avatar` draws it in ASCII. Dress it up with `wear a top hat`
+- **An armoured hero avatar** — Jarvis has a steel-blue armoured helmet with a
+  glowing visor and orange fins ([`site/assets/avatar.svg`](site/assets/avatar.svg)), and in the
+  terminal `show your avatar` draws it in ASCII. Dress it up with `wear a top hat`
   (also a party hat, crown, wizard hat, chef's hat, toga and laurel wreath, bow
   tie, scarf, sunglasses or headphones, or `take off your hat`), recolour it with
   `make your avatar blue`, change its face with `look sleepy` or
@@ -501,7 +501,7 @@ They work offline and keep what they learn in your memory file.
 - **Meal log** — `I had porridge for breakfast`, `log lunch: chicken salad`,
   `what did I eat today?` / `yesterday`, and `clear my meal log`.
 
-Not included: Muse's real-time video avatar, sending the invitations (Jarvis
+Not included: a real-time video avatar, sending the invitations (Jarvis
 only drafts them), and booking appointments or buying products on your behalf.
 
 ## Poetry

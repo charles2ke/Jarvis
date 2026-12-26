@@ -465,7 +465,7 @@ button { font: inherit; }
   width: 112px;
   height: 112px;
   margin-bottom: 1rem;
-  filter: drop-shadow(0 12px 24px rgba(139, 92, 246, 0.35));
+  filter: drop-shadow(0 12px 24px rgba(34, 211, 238, 0.35));
   animation: avatar-bob 4s ease-in-out infinite;
 }
 

@@ -94,8 +94,8 @@ CATEGORIES: Tuple[Tuple[str, str, str, Tuple[str, ...]], ...] = (
     ),
     (
         "companion",
-        "Muse companion",
-        "Rename Jarvis, dress up its cute avatar, tune its personality, and let it plan "
+        "Companion",
+        "Rename Jarvis, dress up its armoured avatar, tune its personality, and let it plan "
         "meals, groceries and dinner parties around your friends' diets.",
         (
             "assistant-name",
