@@ -70,6 +70,16 @@ class AssistantTests(unittest.TestCase):
                 self.assertEqual(assistant.memory.get("notes"), [note])
                 self.assertIn(note, assistant.respond("list my notes"))
 
+    def test_note_content_keeps_a_trailing_assistant_name(self):
+        self.assistant.respond("call yourself Friday")
+        self.assertEqual(
+            self.assistant.respond("add a note: follow up with the team, Friday"),
+            "Noted. You now have 1 note(s).",
+        )
+        self.assertEqual(
+            self.assistant.memory.get("notes"), ["follow up with the team, Friday"]
+        )
+
     def test_remember_answer_remains_a_web_command(self):
         self.assertEqual(self.assistant._resolve("remember that answer")[0].name, "learn-answer")
 

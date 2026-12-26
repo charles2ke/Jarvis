@@ -73,7 +73,7 @@ def strip_wake_name(text: str, memory) -> str:
 
     ``nl.normalize`` already drops "Jarvis"; this does the same for the name
     the user chose. A bare leading name needs a comma or colon after it (or a
-    "hey" before it), so a name such as "Friday" never eats "Friday workout".
+    greeting before it), so a name such as "Friday" never eats "Friday workout".
     """
 
     name = assistant_name(memory)
@@ -87,10 +87,27 @@ def strip_wake_name(text: str, memory) -> str:
         count=1,
         flags=re.IGNORECASE,
     )
-    stripped = re.sub(
-        rf",\s*(?:hey\s+)?{escaped}\s*([?!.]*)\s*$", r"\1", stripped, count=1, flags=re.IGNORECASE
-    )
     return stripped.strip() or text
+
+
+def strip_trailing_wake_name(text: str, memory) -> str:
+    """Return ``text`` without a trailing custom name, if present.
+
+    The assistant uses this only as a candidate for resolving a fixed
+    conversation with no free-text payload; all other skills receive the
+    original text.
+    """
+
+    name = assistant_name(memory)
+    if name == DEFAULT_NAME:
+        return text
+    return re.sub(
+        rf",\s*(?:hey\s+)?{re.escape(name)}\s*([?!.]*)\s*$",
+        r"\1",
+        text,
+        count=1,
+        flags=re.IGNORECASE,
+    )
 
 
 def handle_name(match, context) -> str:
@@ -698,20 +715,23 @@ def grocery_list(memory) -> List[str]:
     return [item for item in items if isinstance(item, str)]
 
 
-def add_groceries(memory, items: Iterable[str]) -> Tuple[List[str], List[str]]:
+def add_groceries(memory, items: Iterable[str]) -> Tuple[List[str], List[str], List[str]]:
     current = grocery_list(memory)
     seen = {item.lower() for item in current}
-    added, skipped = [], []
+    added, skipped, full = [], [], []
     for item in items:
-        if item.lower() in seen or len(current) >= MAX_GROCERIES:
+        if item.lower() in seen:
             skipped.append(item)
+            continue
+        if len(current) >= MAX_GROCERIES:
+            full.append(item)
             continue
         current.append(item)
         seen.add(item.lower())
         added.append(item)
     if added:
         memory.set(GROCERY_KEY, current)
-    return added, skipped
+    return added, skipped, full
 
 
 def _show_groceries(memory) -> str:
@@ -722,13 +742,15 @@ def _show_groceries(memory) -> str:
     return f"Your grocery list ({len(items)} item{'s' if len(items) != 1 else ''}):\n{lines}"
 
 
-def _added_reply(added: List[str], skipped: List[str], memory, source: str = "") -> str:
+def _added_reply(added: List[str], skipped: List[str], full: List[str], memory, source: str = "") -> str:
     count = len(grocery_list(memory))
     parts = []
     if added:
         parts.append(f"Added {', '.join(added)}{source} to your grocery list.")
     if skipped:
         parts.append(f"Already on it: {', '.join(skipped)}.")
+    if full:
+        parts.append(f"Not added because the grocery list is full: {', '.join(full)}.")
     parts.append(f"It now has {count} item{'s' if count != 1 else ''}.")
     return " ".join(parts)
 
@@ -750,14 +772,14 @@ def handle_groceries(match, context) -> str:
             recipe = find_recipe(name)
             if recipe:
                 ingredients.extend(recipe.ingredients)
-        added, skipped = add_groceries(memory, ingredients)
-        return _added_reply(added, skipped, memory, " for the dinner party menu")
+        added, skipped, full = add_groceries(memory, ingredients)
+        return _added_reply(added, skipped, full, memory, " for the dinner party menu")
     if groups.get("dish"):
         recipe = find_recipe(groups["dish"])
         if recipe is None:
             return f"I do not have a recipe for {groups['dish'].strip()} yet.\n" + list_recipes()
-        added, skipped = add_groceries(memory, recipe.ingredients)
-        return _added_reply(added, skipped, memory, f" for {recipe.name}")
+        added, skipped, full = add_groceries(memory, recipe.ingredients)
+        return _added_reply(added, skipped, full, memory, f" for {recipe.name}")
     if groups.get("remove"):
         items = _items_from(groups["remove"])
         current = grocery_list(memory)
@@ -769,8 +791,8 @@ def handle_groceries(match, context) -> str:
         memory.set(GROCERY_KEY, kept)
         return f"Removed {', '.join(removed)}. {len(kept)} item{'s' if len(kept) != 1 else ''} left."
     if groups.get("items"):
-        added, skipped = add_groceries(memory, _items_from(groups["items"]))
-        return _added_reply(added, skipped, memory)
+        added, skipped, full = add_groceries(memory, _items_from(groups["items"]))
+        return _added_reply(added, skipped, full, memory)
     return _show_groceries(memory)
 
 

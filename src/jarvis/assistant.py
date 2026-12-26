@@ -17,6 +17,12 @@ from jarvis.skills import (
 )
 
 
+# These intents have fixed conversational inputs rather than user-supplied payloads.
+_TRAILING_WAKE_CONVERSATION_SKILLS = frozenset(
+    {"about-jarvis", "date", "greeting", "joke", "time"}
+)
+
+
 class Assistant:
     """Routes user requests to the first skill that understands them.
 
@@ -94,9 +100,28 @@ class Assistant:
 
         The normalized form only wins when it reaches a skill that was
         registered earlier — that is, a more specific one — so plain text
-        keeps its usual routing.
+        keeps its usual routing. A trailing custom name is tried only as a
+        fallback for fixed conversational intents. An identity question can
+        also take precedence over a generic encyclopedia match.
         """
 
+        resolved = self._resolve_command(text)
+        addressed = muse.strip_trailing_wake_name(text, self.memory)
+        if addressed != text:
+            conversation = self._resolve_command(addressed)
+            if (
+                conversation is not None
+                and conversation[0].name in _TRAILING_WAKE_CONVERSATION_SKILLS
+                and (
+                    resolved is None
+                    or resolved[0].name in _TRAILING_WAKE_CONVERSATION_SKILLS
+                    or (resolved[0].name == "encyclopedia" and conversation[0].name == "about-jarvis")
+                )
+            ):
+                return conversation
+        return resolved
+
+    def _resolve_command(self, text: str):
         direct = self.registry.resolve(text)
         normalized = normalize(text)
         if not normalized or normalized == text:

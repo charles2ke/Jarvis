@@ -7,6 +7,7 @@ from tempfile import TemporaryDirectory
 from jarvis import muse
 from jarvis.assistant import Assistant
 from jarvis.memory import Memory
+from jarvis.skills import Skill, SkillRegistry
 
 EVENING = datetime(2026, 12, 26, 19, 0)
 
@@ -51,8 +52,42 @@ class RenameTests(unittest.TestCase):
         self.assertEqual(self.assistant.respond("hey Friday, what time is it?"), "It is 19:00.")
         self.assertEqual(self.assistant.respond("Friday: what time is it?"), "It is 19:00.")
         self.assertIn("I am Friday", self.assistant.respond("who are you, Friday?"))
+        for question in (
+            "how do you work, Friday?",
+            "tell me about yourself, Friday?",
+        ):
+            with self.subTest(question=question):
+                self.assertEqual(skill_for(self.assistant, question), "about-jarvis")
+        self.assertEqual(skill_for(self.assistant, "tell me a joke, Friday"), "joke")
+        joke = "tell me a joke, Friday"
+        self.assertIn("cache", self.assistant.respond(joke))
+        self.assertEqual(self.assistant.history[-1][0], joke)
         # A bare name with no comma is left alone, so "Friday workout" still works.
         self.assertEqual(muse.strip_wake_name("Friday workout", self.assistant.memory), "Friday workout")
+
+    def test_trailing_wake_candidate_does_not_override_a_nonconversation_match(self):
+        self.assistant.respond("call yourself Friday")
+        registry = SkillRegistry(
+            (
+                Skill(
+                    "free-text",
+                    "Accept a free-text request.",
+                    [r"^tell me a joke, Friday\?$"],
+                    lambda match, context: "free text",
+                ),
+                Skill(
+                    "joke",
+                    "Tell a joke.",
+                    [r"^tell me a joke\?$"],
+                    lambda match, context: "joke",
+                ),
+            )
+        )
+        assistant = Assistant(registry=registry, memory=self.assistant.memory)
+        self.assertEqual(
+            assistant._resolve("tell me a joke, Friday?")[0].name,
+            "free-text",
+        )
 
     def test_rejects_unusable_names(self):
         self.assertIsNone(muse.clean_name("me"))
@@ -211,6 +246,41 @@ class FoodTests(unittest.TestCase):
         self.assertIn("Sam: no restrictions I know of", reply)
         self.assertIn("Main: lemon herb roast chicken", reply)
 
+    def test_dinner_party_time_only_keeps_guest_restrictions(self):
+        self.assistant.respond("Sam is vegan")
+        for guests in ("Sam", "Sam and Alex"):
+            with self.subTest(guests=guests):
+                reply = self.assistant.respond(f"plan a dinner party for {guests} at 7pm")
+                self.assertIn(f"Dinner party menu for {guests} at 7pm", reply)
+                self.assertIn("Sam is vegan", reply)
+                self.assertIn("Main: chickpea and spinach curry", reply)
+                self.assertNotIn("roast chicken", reply)
+
+    def test_grocery_list_limit_distinguishes_duplicates(self):
+        items = [f"item {i}" for i in range(muse.MAX_GROCERIES - 1)]
+        self.assistant.memory.set(muse.GROCERY_KEY, items)
+        reply = self.assistant.respond("add eggs, item 0 and milk to my grocery list")
+        self.assertIn("Added eggs", reply)
+        self.assertIn("Already on it: item 0.", reply)
+        self.assertIn("Not added because the grocery list is full: milk.", reply)
+        self.assertNotIn("milk", muse.grocery_list(self.assistant.memory))
+        self.assertEqual(len(muse.grocery_list(self.assistant.memory)), muse.MAX_GROCERIES)
+
+    def test_recipe_and_menu_report_grocery_limit(self):
+        self.assistant.memory.set(muse.GROCERY_KEY, ["flour"] + [
+            f"item {i}" for i in range(muse.MAX_GROCERIES - 1)
+        ])
+        for command in ("turn the pancakes recipe into a grocery list",
+                        "add the menu to my grocery list"):
+            with self.subTest(command=command):
+                if "menu" in command:
+                    self.assistant.respond("plan a dinner party for Sam")
+                reply = self.assistant.respond(command)
+                self.assertIn("Not added because the grocery list is full:", reply)
+                if "pancakes" in command:
+                    self.assertIn("Already on it: flour.", reply)
+                self.assertEqual(len(muse.grocery_list(self.assistant.memory)), muse.MAX_GROCERIES)
+
     def test_grocery_list(self):
         self.assertIn("empty", self.assistant.respond("show my grocery list"))
         self.assistant.respond("add eggs, milk and bread to my shopping list")
@@ -244,6 +314,26 @@ class FoodTests(unittest.TestCase):
         self.assertIn("not logged any meals yesterday", self.assistant.respond("what did I eat yesterday?"))
         self.assistant.respond("clear my meal log")
         self.assertIsNone(self.assistant.memory.get(muse.MEALS_KEY))
+
+    def test_prefixed_meal_entries_preserve_food(self):
+        cases = (
+            ("please I had two eggs over toast for breakfast", "two eggs over toast", "breakfast"),
+            ("hey Jarvis, for lunch I ate curry over rice", "curry over rice", "lunch"),
+            ("could you log lunch: curry over rice", "curry over rice", "lunch"),
+            ("kindly record two eggs over toast as breakfast", "two eggs over toast", "breakfast"),
+            ("Jarvis, can you please log a meal: curry over rice", "curry over rice", "dinner"),
+            ("log lunch: curry over rice", "curry over rice", "lunch"),
+        )
+        for phrase, food, meal in cases:
+            with self.subTest(phrase=phrase):
+                reply = self.assistant.respond(phrase)
+                self.assertIn(f"Logged {food} for {meal}", reply)
+                entry = self.assistant.memory.get(muse.MEALS_KEY)[-1]
+                self.assertEqual((entry["food"], entry["meal"]), (food, meal))
+
+        self.assistant.respond("call yourself Friday")
+        self.assistant.respond("hey Friday, could you log lunch: curry over rice")
+        self.assertEqual(self.assistant.memory.get(muse.MEALS_KEY)[-1]["food"], "curry over rice")
 
     def test_suggestions(self):
         self.assertIn("call yourself Friday", self.assistant.respond("any suggestions?"))

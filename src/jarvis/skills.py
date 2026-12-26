@@ -3202,7 +3202,7 @@ _ALLERGEN_LIST = (
 )
 _DINNER_TAIL = (
     r"(?:\s+(?:for|with)\s+(?P<guests>.+?))?"
-    r"(?:\s+(?P<when>(?:on|this|next|tomorrow|tonight)\b.*?))?" + _END
+    r"(?:\s+(?P<when>(?:on|at|this|next|tomorrow|tonight)\b.*?))?" + _END
 )
 
 _NAME_WORD = r"[^\W\d_][\w.'-]*"
@@ -3820,15 +3820,17 @@ def build_default_registry(memory: Optional[Memory] = None) -> SkillRegistry:
                 name="meal-log",
                 description="Log what you eat and review today's or yesterday's meals.",
                 patterns=[
-                    r"^\s*(?:i\s+(?:just\s+)?(?:had|ate)|i'?ve\s+(?:just\s+)?(?:had|eaten))\s+"
+                    _VERBATIM_POLITE
+                    + r"(?:i\s+(?:just\s+)?(?:had|ate)|i'?ve\s+(?:just\s+)?(?:had|eaten))\s+"
                     r"(?P<food>.+?)\s+(?:for|as)\s+(?:my\s+)?" + _MEAL + r"(?:\s+today)?" + _END,
-                    r"^\s*for\s+" + _MEAL + r",?\s+i\s+(?:just\s+)?(?:had|ate)\s+(?P<food>.+?)"
+                    _VERBATIM_POLITE + r"for\s+" + _MEAL
+                    + r",?\s+i\s+(?:just\s+)?(?:had|ate)\s+(?P<food>.+?)"
                     + _END,
-                    r"^\s*(?:please\s+)?(?:log|track|record)\s+(?:my\s+)?" + _MEAL
+                    _VERBATIM_POLITE + r"(?:log|track|record)\s+(?:my\s+)?" + _MEAL
                     + r"(?:\s+as)?[:,]?\s+(?P<food>.+?)" + _END,
-                    r"^\s*(?:please\s+)?(?:log|track|record)\s+(?P<food>.+?)\s+(?:for|as)\s+"
+                    _VERBATIM_POLITE + r"(?:log|track|record)\s+(?P<food>.+?)\s+(?:for|as)\s+"
                     r"(?:my\s+)?" + _MEAL + _END,
-                    r"^\s*(?:please\s+)?(?:log|track|record)\s+(?:a\s+)?meal[:,]?\s+(?P<food>.+?)"
+                    _VERBATIM_POLITE + r"(?:log|track|record)\s+(?:a\s+)?meal[:,]?\s+(?P<food>.+?)"
                     + _END,
                     r"^\s*(?:please\s+)?(?P<clear>clear|delete|reset|erase)\s+my\s+(?:meal\s+log"
                     r"|meals|food\s+(?:log|diary))" + _END,
