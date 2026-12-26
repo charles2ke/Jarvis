@@ -64,7 +64,7 @@ from jarvis.braille import (
 from jarvis.calculator import CalculationError, calculate, format_number
 from jarvis.cloud import CloudSessionError, ask_cloud
 from jarvis.cua import CuaError, actions_chart as cua_actions_chart, execute as cua_execute
-from jarvis import maritime
+from jarvis import maritime, muse
 from jarvis.memory import Memory
 from jarvis.nl import normalize, number_to_words, words_to_number
 from jarvis import poetry
@@ -171,9 +171,14 @@ FALLBACK_RESPONSE = (
 
 def _greeting(match: Match[str], context: SkillContext) -> str:
     name = context.memory.get("user_name")
+    me = muse.assistant_name(context.memory)
+    personality = muse.personality_of(context.memory)
+    if personality != "friendly":
+        line = muse.greeting_line(context.memory)
+        return f"Hello {name}. {line}" if name else f"Hello. I am {me}. {line}"
     if name:
         return f"Hello {name}. How can I help you today?"
-    return "Hello. I am Jarvis, your personal AI companion. How can I help?"
+    return f"Hello. I am {me}, your personal AI companion. How can I help?"
 
 
 def _remember_name(match: Match[str], context: SkillContext) -> str:
@@ -2299,12 +2304,15 @@ def _about_jarvis(match: Match[str], context: SkillContext) -> str:
 
     groups = match.groupdict()
     count = len(context.registry)
+    me = muse.assistant_name(context.memory)
     how = (
         f"I match what you type against {count} skills and answer with the first "
         "one that fits"
     )
     if groups.get("version"):
-        return f"I am Jarvis version {__version__}, with {count} skills."
+        return f"I am {me} (Jarvis version {__version__}), with {count} skills." if (
+            me != muse.DEFAULT_NAME
+        ) else f"I am Jarvis version {__version__}, with {count} skills."
     if groups.get("nature"):
         skills = (
             "'answer', 'add-knowledge-website', 'weather', 'hazard-alerts' and "
@@ -2332,8 +2340,13 @@ def _about_jarvis(match: Match[str], context: SkillContext) -> str:
             "work; a few skills run the author's other projects, checked out in "
             "projects/, with Node.js. Say 'help' to see my skills."
         )
+    renamed = (
+        f" You renamed me; my original name is {muse.DEFAULT_NAME}."
+        if me != muse.DEFAULT_NAME
+        else ""
+    )
     return (
-        f"I am Jarvis, a personal assistant that runs in your terminal. {how}. "
+        f"I am {me}, a personal assistant that runs in your terminal.{renamed} {how}. "
         "Say 'help' to see them all."
     )
 
@@ -3171,6 +3184,27 @@ def _signal_emergency_text(
 
 _END = r"\s*[?!.]*\s*$"
 
+_GROCERY_LIST = (
+    r"(?:(?:my|the|our)\s+)?(?:(?:grocery|shopping)\s+list|groceries)"
+)
+_MEAL = r"(?P<meal>breakfast|brunch|lunch|dinner|supper|(?:a\s+)?snack)"
+_DIET_PREFIX = (
+    r"^\s*(?:(?:please\s+)?(?:remember|note)\s+(?:that\s+)?|fyi,?\s+"
+    r"|just\s+so\s+you\s+know,?\s+)?"
+)
+_DIET_LIST = (
+    rf"(?P<diets>(?:{muse.DIET_WORDS})(?:(?:\s*,\s*(?:and\s+)?|\s+and\s+)"
+    rf"(?:{muse.DIET_WORDS}))*)"
+)
+_ALLERGEN_LIST = (
+    rf"(?P<allergens>(?:{muse.ALLERGEN_WORDS})(?:(?:\s*,\s*(?:and\s+)?|\s+(?:and|or)\s+)"
+    rf"(?:{muse.ALLERGEN_WORDS}))*)"
+)
+_DINNER_TAIL = (
+    r"(?:\s+(?:for|with)\s+(?P<guests>.+?))?"
+    r"(?:\s+(?P<when>(?:on|this|next|tomorrow|tonight)\b.*?))?" + _END
+)
+
 _NAME_WORD = r"[^\W\d_][\w.'-]*"
 _NAME_STOPWORDS = (
     r"(?:later|back|again|tomorrow|tonight|soon|now|when|whenever|if|after|before|"
@@ -3593,6 +3627,276 @@ def build_default_registry(memory: Optional[Memory] = None) -> SkillRegistry:
                 ],
                 handler=_list_voices,
                 examples=["list voices"],
+            ),
+            Skill(
+                name="assistant-name",
+                description=(
+                    "Rename Jarvis to whatever you like to call it, and answer to that "
+                    "wake word ('hey Friday, ...')."
+                ),
+                patterns=[
+                    _VERBATIM_POLITE
+                    + r"(?:call\s+yourself|rename\s+(?:yourself|you|jarvis)(?:\s+to)?"
+                    r"|(?:change|set|update|switch)\s+your\s+name\s+to"
+                    r"|your\s+(?:new\s+)?name\s+is(?:\s+now)?"
+                    r"|(?:i'?ll|i\s+will|i'?d\s+like\s+to|i\s+want\s+to|let\s+me|can\s+i|may\s+i)"
+                    r"\s+call\s+you|(?:from\s+now\s+on|henceforth),?\s+(?:your\s+name\s+is"
+                    r"|i'?ll\s+call\s+you)|(?:i\s+(?:will\s+)?)?name\s+you)\s+"
+                    + muse.NAME_PATTERN
+                    + r"(?:,?\s+(?:please|instead|from\s+now\s+on))*" + _END,
+                    r"^\s*(?:please\s+)?(?P<reset>reset|restore|forget)\s+your\s+(?:own\s+)?name"
+                    + _END,
+                    r"^\s*(?:please\s+)?(?P<reset>go)\s+back\s+to\s+(?:being\s+)?(?:called\s+)?"
+                    r"jarvis" + _END,
+                    r"^\s*(?:please\s+)?(?P<reset>use|change)\s+(?:back\s+to\s+)?your\s+"
+                    r"(?:original|old|default|real)\s+name" + _END,
+                    r"^\s*(?P<ask>what\s+did\s+i\s+(?:name|call)\s+you)" + _END,
+                ],
+                handler=muse.handle_name,
+                examples=["call yourself Friday", "reset your name"],
+            ),
+            Skill(
+                name="avatar",
+                description=(
+                    "Show Jarvis's cute avatar and dress it up: colour, outfit and facial "
+                    "expression, or a whole new look."
+                ),
+                patterns=[
+                    r"^\s*(?P<options>avatar\s+options|what\s+(?:can\s+you\s+wear"
+                    r"|outfits\s+do\s+you\s+have|colou?rs\s+can\s+you\s+be"
+                    r"|faces\s+can\s+you\s+(?:make|pull)))" + _END,
+                    r"^\s*(?:please\s+)?(?P<reset>reset|restore)\s+your\s+(?:avatar|look|appearance)"
+                    + _END,
+                    r"^\s*(?:please\s+)?(?P<undress>take\s+off)\s+(?:your\s+)?(?:outfit|hat"
+                    r"|clothes|costume|accessories|everything)" + _END,
+                    r"^\s*(?:please\s+)?(?P<redesign>redesign|randomi[sz]e|shuffle|refresh|change)"
+                    r"\s+your\s+(?:avatar|look|appearance)" + _END,
+                    r"^\s*(?:please\s+)?(?P<redesign>give)\s+yourself\s+a\s+(?:new\s+)?"
+                    r"(?:look|makeover)" + _END,
+                    _VERBATIM_POLITE
+                    + r"(?:make|turn|paint|colou?r)\s+(?:your\s+avatar|yourself)\s+(?P<colour>"
+                    + muse.COLOUR_WORDS + r")" + _END,
+                    _VERBATIM_POLITE
+                    + r"(?:change|set|switch)\s+your\s+(?:avatar'?s?\s+)?colou?r\s+to\s+"
+                    r"(?P<colour>[a-z]+)" + _END,
+                    _VERBATIM_POLITE
+                    + r"(?:wear|put\s+on|try\s+on|dress\s+(?:up\s+)?(?:in|as)"
+                    r"|dress\s+yourself\s+(?:up\s+)?(?:in|as))\s+(?:a\s+|an\s+|your\s+|the\s+"
+                    r"|some\s+)?(?P<outfit>" + muse.OUTFIT_WORDS + r")" + _END,
+                    _VERBATIM_POLITE
+                    + r"(?:change|set|switch)\s+your\s+(?:outfit|attire|clothes|costume)\s+to\s+"
+                    r"(?:a\s+|an\s+)?(?P<outfit>[a-z' -]+?)" + _END,
+                    _VERBATIM_POLITE
+                    + r"(?:look\s+|make\s+(?:your\s+)?(?:avatar|face)\s+(?:look\s+)?"
+                    r"|change\s+your\s+(?:expression|face)\s+to\s+(?:look\s+)?)(?P<expression>"
+                    + muse.EXPRESSION_WORDS + r")" + _END,
+                    _VERBATIM_POLITE
+                    + r"(?:show(?:\s+me)?|make|pull)\s+(?:a|an|your)\s+(?P<expression>"
+                    + muse.EXPRESSION_WORDS + r")\s+face" + _END,
+                    r"^\s*(?:(?:can|could)\s+(?:i|you)\s+)?(?:please\s+)?(?:show|let\s+me\s+see|see)"
+                    r"\s+(?:me\s+)?(?:your|the)\s+(?:avatar|face|look|profile)" + _END,
+                    r"^\s*(?:what\s+do\s+you\s+look\s+like|show\s+(?:me\s+)?yourself"
+                    r"|(?:your\s+)?avatar|what(?:'s|\s+is)\s+your\s+avatar"
+                    r"|(?:how\s+(?:can|do)\s+i\s+)?(?:customi[sz]e|personali[sz]e)\s+"
+                    r"(?:you|yourself|jarvis))" + _END,
+                ],
+                handler=muse.handle_avatar,
+                examples=["show your avatar", "wear a top hat", "make your avatar blue"],
+            ),
+            Skill(
+                name="personality",
+                description="Tune Jarvis's personality: friendly, cheerful, calm, playful, witty and more.",
+                patterns=[
+                    _VERBATIM_POLITE
+                    + r"(?:set|change|switch)\s+your\s+personality\s+to\s+(?:be\s+)?"
+                    r"(?:a\s+|an\s+|more\s+)?(?P<personality>" + muse.PERSONALITY_WORDS + r")"
+                    + _END,
+                    _VERBATIM_POLITE
+                    + r"(?:be|act)\s+(?:a\s+(?:bit|little)\s+|much\s+)?more\s+(?P<personality>"
+                    + muse.PERSONALITY_WORDS + r")" + _END,
+                    r"^\s*(?:please\s+)?(?P<reset>reset)\s+your\s+personality" + _END,
+                    r"^\s*(?:what(?:'s|\s+is)\s+your\s+personality|describe\s+your\s+personality"
+                    r"|what\s+personalit(?:y|ies)\s+(?:can|do)\s+you\s+have)" + _END,
+                ],
+                handler=muse.handle_personality,
+                examples=["be more playful", "set your personality to calm"],
+            ),
+            Skill(
+                name="proactivity",
+                description=(
+                    "Choose how proactive Jarvis is: how many suggestions it offers when "
+                    "you say hello."
+                ),
+                patterns=[
+                    _VERBATIM_POLITE
+                    + r"(?:set|change|switch|turn)\s+(?:your\s+)?proactiv(?:ity|eness)"
+                    r"(?:\s+level)?\s+(?:to\s+)?(?P<level>off|none|low|min(?:imum)?|medium|normal"
+                    r"|default|high|max(?:imum)?)" + _END,
+                    _VERBATIM_POLITE
+                    + r"be\s+(?:a\s+(?:bit|little)\s+|much\s+)?(?:(?P<more>more)|(?P<less>less))"
+                    r"\s+proactive" + _END,
+                    r"^\s*(?:please\s+)?(?P<stop>stop|no\s+more)\s+(?:making\s+|giving\s+"
+                    r"|offering\s+)?(?:me\s+)?(?:unprompted\s+)?suggestions" + _END,
+                    r"^\s*(?:how\s+proactive\s+are\s+you|(?:what(?:'s|\s+is)\s+your\s+)?"
+                    r"proactivity(?:\s+level)?)" + _END,
+                ],
+                handler=muse.handle_proactivity,
+                examples=["set your proactivity to high", "be less proactive"],
+            ),
+            Skill(
+                name="suggestions",
+                description=(
+                    "Offer suggestions from what Jarvis remembers: your grocery list, meals "
+                    "and friends' dietary needs."
+                ),
+                patterns=[
+                    r"^\s*(?:(?:do\s+you\s+have|got|have\s+you\s+got)\s+)?any\s+"
+                    r"(?:suggestions|ideas|recommendations)(?:\s+for\s+me)?" + _END,
+                    r"^\s*what\s+(?:do|would)\s+you\s+(?:suggest|recommend)" + _END,
+                    r"^\s*(?:give\s+me\s+|make\s+)?(?:some\s+|a\s+)?suggestions?" + _END,
+                    r"^\s*suggest\s+something" + _END,
+                ],
+                handler=muse.handle_suggestions,
+                examples=["any suggestions?"],
+            ),
+            Skill(
+                name="recipes",
+                description=(
+                    "Look up a recipe from Jarvis's recipe book, or list recipes that fit "
+                    "a diet."
+                ),
+                patterns=[
+                    r"^\s*(?:(?:show|give|tell)\s+(?:me\s+)?)?(?:the\s+|a\s+)?recipe\s+for\s+"
+                    r"(?:a\s+|an\s+|some\s+)?(?P<dish>.+?)" + _END,
+                    r"^\s*how\s+(?:do\s+(?:i|you)|to|can\s+i)\s+(?:make|cook|bake)\s+"
+                    r"(?:a\s+|an\s+|some\s+|the\s+)?(?P<dish>" + muse.RECIPE_WORDS + r")" + _END,
+                    r"^\s*(?:(?:list|show)\s+(?:me\s+)?)?(?:all\s+)?(?:your\s+|the\s+|some\s+)?"
+                    r"(?:(?P<diet>" + muse.DIET_WORDS + r")\s+)?(?:(?P<course>breakfast|starter"
+                    r"|main|dessert)s?\s+)?recipes(?:\s+do\s+you\s+(?:have|know))?" + _END,
+                    r"^\s*(?:(?:show|open)\s+(?:me\s+)?)?(?:your\s+)?recipe\s+book" + _END,
+                    r"^\s*(?:the\s+)?(?P<dish>" + muse.RECIPE_WORDS + r")\s+recipe" + _END,
+                ],
+                handler=muse.handle_recipes,
+                examples=["recipe for mushroom risotto", "vegan recipes"],
+            ),
+            Skill(
+                name="grocery-list",
+                description=(
+                    "Keep a grocery list: add and remove items, or turn a recipe or a "
+                    "dinner-party menu into a shopping list."
+                ),
+                patterns=[
+                    _VERBATIM_POLITE
+                    + r"(?:add|put)\s+(?:the\s+)?(?P<menu>(?:dinner\s+party\s+)?menu)"
+                    r"(?:\s+ingredients)?\s+(?:to|on)\s+" + _GROCERY_LIST + _END,
+                    r"^\s*(?:make\s+(?:me\s+)?)?(?:a\s+)?(?:grocery|shopping)\s+list\s+for\s+"
+                    r"(?:the\s+)?(?P<menu>(?:dinner\s+party\s+)?menu)" + _END,
+                    _VERBATIM_POLITE
+                    + r"(?:add|put)\s+(?:all\s+)?(?:the\s+)?ingredients\s+(?:for|of)\s+"
+                    r"(?:the\s+|a\s+)?(?P<dish>.+?)\s+(?:to|on)\s+" + _GROCERY_LIST + _END,
+                    _VERBATIM_POLITE
+                    + r"(?:add|put)\s+(?:the\s+)?(?P<dish>.+?)\s+ingredients\s+(?:to|on)\s+"
+                    + _GROCERY_LIST + _END,
+                    _VERBATIM_POLITE
+                    + r"(?:turn|make|convert)\s+(?:the\s+|my\s+)?(?P<dish>.+?)(?:\s+recipe)?\s+"
+                    r"into\s+a\s+(?:grocery|shopping)\s+list" + _END,
+                    r"^\s*(?:make\s+(?:me\s+)?)?(?:a\s+)?(?:grocery|shopping)\s+list\s+for\s+"
+                    r"(?:the\s+|a\s+)?(?P<dish>.+?)" + _END,
+                    _VERBATIM_POLITE
+                    + r"(?:add|put)\s+(?P<items>.+?)\s+(?:to|on(?:to)?)\s+" + _GROCERY_LIST + _END,
+                    _VERBATIM_POLITE
+                    + r"(?:remove|delete|take|cross)\s+(?P<remove>.+?)\s+(?:off|from)\s+"
+                    + _GROCERY_LIST + _END,
+                    r"^\s*(?:please\s+)?(?P<clear>clear|empty|reset|delete)\s+" + _GROCERY_LIST
+                    + _END,
+                    r"^\s*(?:(?:show|read|list)\s+(?:me\s+)?|what(?:'s|\s+is)\s+on\s+)?"
+                    + _GROCERY_LIST + _END,
+                    r"^\s*what\s+do\s+i\s+need\s+to\s+buy" + _END,
+                ],
+                handler=muse.handle_groceries,
+                examples=["add eggs and milk to my grocery list", "show my grocery list"],
+            ),
+            Skill(
+                name="meal-log",
+                description="Log what you eat and review today's or yesterday's meals.",
+                patterns=[
+                    r"^\s*(?:i\s+(?:just\s+)?(?:had|ate)|i'?ve\s+(?:just\s+)?(?:had|eaten))\s+"
+                    r"(?P<food>.+?)\s+(?:for|as)\s+(?:my\s+)?" + _MEAL + r"(?:\s+today)?" + _END,
+                    r"^\s*for\s+" + _MEAL + r",?\s+i\s+(?:just\s+)?(?:had|ate)\s+(?P<food>.+?)"
+                    + _END,
+                    r"^\s*(?:please\s+)?(?:log|track|record)\s+(?:my\s+)?" + _MEAL
+                    + r"(?:\s+as)?[:,]?\s+(?P<food>.+?)" + _END,
+                    r"^\s*(?:please\s+)?(?:log|track|record)\s+(?P<food>.+?)\s+(?:for|as)\s+"
+                    r"(?:my\s+)?" + _MEAL + _END,
+                    r"^\s*(?:please\s+)?(?:log|track|record)\s+(?:a\s+)?meal[:,]?\s+(?P<food>.+?)"
+                    + _END,
+                    r"^\s*(?:please\s+)?(?P<clear>clear|delete|reset|erase)\s+my\s+(?:meal\s+log"
+                    r"|meals|food\s+(?:log|diary))" + _END,
+                    r"^\s*what\s+(?:did\s+i\s+(?:eat|have)|have\s+i\s+(?:eaten|had))"
+                    r"(?:\s+(?P<day>today|yesterday))?" + _END,
+                    r"^\s*(?:(?:show|list)\s+(?:me\s+)?)?(?:my\s+)?(?:meal\s+log|meals|food\s+log"
+                    r"|food\s+diary)(?:\s+(?:for\s+)?(?P<day>today|yesterday))?" + _END,
+                ],
+                handler=muse.handle_meals,
+                examples=["I had porridge for breakfast", "what did I eat today?"],
+            ),
+            Skill(
+                name="dietary-restrictions",
+                description=(
+                    "Remember your friends' (and your own) diets and allergies for meal and "
+                    "dinner-party planning."
+                ),
+                patterns=[
+                    r"^\s*(?:please\s+)?(?P<forget>forget|delete|remove|clear)\s+" + muse.PERSON_PATTERN
+                    + r"'s?\s+(?:dietary\s+(?:restrictions|requirements|needs)|diet|allergies)"
+                    + _END,
+                    r"^\s*(?:(?:show|list)\s+(?:me\s+)?)?(?:all\s+)?(?:my\s+)?(?:friends'?\s+"
+                    r"|everyone'?s\s+)?(?P<list>dietary\s+(?:restrictions|requirements|needs)"
+                    r"|allergies)" + _END,
+                    r"^\s*(?P<list>who\s+has\s+(?:dietary\s+restrictions|allergies))" + _END,
+                    r"^\s*(?P<ask>what)\s+can(?:'?t|not)?\s+" + muse.PERSON_PATTERN + r"\s+eat"
+                    + _END,
+                    r"^\s*(?P<ask>what\s+(?:are|is))\s+" + muse.PERSON_PATTERN
+                    + r"'s?\s+(?:dietary\s+(?:restrictions|requirements|needs)|diet|allergies)"
+                    + _END,
+                    r"^\s*(?P<ask>does)\s+" + muse.PERSON_PATTERN
+                    + r"\s+have\s+any\s+(?:dietary\s+restrictions|allergies)" + _END,
+                    _DIET_PREFIX + muse.PERSON_PATTERN
+                    + r"(?:\s+(?:is|are)|'s)\s+(?:also\s+)?(?:a\s+|an\s+)?(?:strict\s+)?"
+                    + _DIET_LIST + r"(?:\s+now)?" + _END,
+                    _DIET_PREFIX + r"(?P<who>i)(?:\s+am|'m|m)\s+(?:also\s+)?(?:a\s+|an\s+)?"
+                    r"(?:strict\s+)?" + _DIET_LIST + r"(?:\s+now)?" + _END,
+                    _DIET_PREFIX + muse.PERSON_PATTERN
+                    + r"(?:\s+(?:is|are)|'s)\s+(?:also\s+|severely\s+|very\s+)?allergic\s+to\s+"
+                    + _ALLERGEN_LIST + _END,
+                    _DIET_PREFIX + r"(?P<who>i)(?:\s+am|'m|m)\s+(?:also\s+|severely\s+|very\s+)?"
+                    r"allergic\s+to\s+" + _ALLERGEN_LIST + _END,
+                    _DIET_PREFIX + muse.PERSON_PATTERN
+                    + r"\s+(?:can'?t|cannot|can\s+not|doesn'?t|does\s+not|won'?t)\s+(?:eat|have)"
+                    r"\s+(?:any\s+)?" + _ALLERGEN_LIST + _END,
+                    _DIET_PREFIX + r"(?P<who>i)\s+(?:can'?t|cannot|can\s+not|don'?t|do\s+not"
+                    r"|won'?t)\s+(?:eat|have)\s+(?:any\s+)?" + _ALLERGEN_LIST + _END,
+                ],
+                handler=muse.handle_diets,
+                examples=["Sam is vegetarian", "Alex is allergic to nuts", "list dietary restrictions"],
+            ),
+            Skill(
+                name="dinner-party",
+                description=(
+                    "Plan a dinner-party menu that fits every guest's diet, with an "
+                    "invitation you can send."
+                ),
+                patterns=[
+                    _VERBATIM_POLITE
+                    + r"(?:help\s+me\s+)?(?:plan|organi[sz]e|host|throw)\s+(?:a\s+|my\s+|the\s+)?"
+                    r"dinner(?:\s+party)?" + _DINNER_TAIL,
+                    _VERBATIM_POLITE
+                    + r"(?:suggest|make|create|plan|give\s+me)\s+(?:me\s+)?(?:a\s+)?(?:dinner\s+party\s+)?"
+                    r"menu\s+for\s+(?:my\s+|a\s+|the\s+)?dinner(?:\s+party)?" + _DINNER_TAIL,
+                    r"^\s*(?:a\s+)?dinner\s+party\s+menu" + _DINNER_TAIL,
+                ],
+                handler=muse.handle_dinner_party,
+                examples=["plan a dinner party for Sam and Alex on Saturday"],
             ),
             Skill(
                 name="answer",
