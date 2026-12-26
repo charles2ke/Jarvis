@@ -258,18 +258,18 @@ class FoodTests(unittest.TestCase):
                 self.assertNotIn("roast chicken", reply)
 
     def test_grocery_list_limit_distinguishes_duplicates(self):
-        items = [f"item {i}" for i in range(muse.MAX_GROCERIES - 1)]
-        self.assistant.memory.set(muse.GROCERY_KEY, items)
+        items = [f"item {i}" for i in range(companion.MAX_GROCERIES - 1)]
+        self.assistant.memory.set(companion.GROCERY_KEY, items)
         reply = self.assistant.respond("add eggs, item 0 and milk to my grocery list")
         self.assertIn("Added eggs", reply)
         self.assertIn("Already on it: item 0.", reply)
         self.assertIn("Not added because the grocery list is full: milk.", reply)
-        self.assertNotIn("milk", muse.grocery_list(self.assistant.memory))
-        self.assertEqual(len(muse.grocery_list(self.assistant.memory)), muse.MAX_GROCERIES)
+        self.assertNotIn("milk", companion.grocery_list(self.assistant.memory))
+        self.assertEqual(len(companion.grocery_list(self.assistant.memory)), companion.MAX_GROCERIES)
 
     def test_recipe_and_menu_report_grocery_limit(self):
-        self.assistant.memory.set(muse.GROCERY_KEY, ["flour"] + [
-            f"item {i}" for i in range(muse.MAX_GROCERIES - 1)
+        self.assistant.memory.set(companion.GROCERY_KEY, ["flour"] + [
+            f"item {i}" for i in range(companion.MAX_GROCERIES - 1)
         ])
         for command in ("turn the pancakes recipe into a grocery list",
                         "add the menu to my grocery list"):
@@ -280,7 +280,10 @@ class FoodTests(unittest.TestCase):
                 self.assertIn("Not added because the grocery list is full:", reply)
                 if "pancakes" in command:
                     self.assertIn("Already on it: flour.", reply)
-                self.assertEqual(len(muse.grocery_list(self.assistant.memory)), muse.MAX_GROCERIES)
+                self.assertEqual(
+                    len(companion.grocery_list(self.assistant.memory)),
+                    companion.MAX_GROCERIES,
+                )
 
     def test_grocery_list(self):
         self.assertIn("empty", self.assistant.respond("show my grocery list"))
@@ -329,12 +332,15 @@ class FoodTests(unittest.TestCase):
             with self.subTest(phrase=phrase):
                 reply = self.assistant.respond(phrase)
                 self.assertIn(f"Logged {food} for {meal}", reply)
-                entry = self.assistant.memory.get(muse.MEALS_KEY)[-1]
+                entry = self.assistant.memory.get(companion.MEALS_KEY)[-1]
                 self.assertEqual((entry["food"], entry["meal"]), (food, meal))
 
         self.assistant.respond("call yourself Friday")
         self.assistant.respond("hey Friday, could you log lunch: curry over rice")
-        self.assertEqual(self.assistant.memory.get(muse.MEALS_KEY)[-1]["food"], "curry over rice")
+        self.assertEqual(
+            self.assistant.memory.get(companion.MEALS_KEY)[-1]["food"],
+            "curry over rice",
+        )
 
     def test_suggestions(self):
         self.assertIn("call yourself Friday", self.assistant.respond("any suggestions?"))

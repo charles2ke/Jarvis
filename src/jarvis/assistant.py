@@ -106,7 +106,7 @@ class Assistant:
         """
 
         resolved = self._resolve_command(text)
-        addressed = muse.strip_trailing_wake_name(text, self.memory)
+        addressed = companion.strip_trailing_wake_name(text, self.memory)
         if addressed != text:
             conversation = self._resolve_command(addressed)
             if (
