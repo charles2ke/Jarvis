@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Callable, List, Optional
 
-from jarvis import websearch
+from jarvis import muse, websearch
 from jarvis.memory import Memory
 from jarvis.nl import normalize
 from jarvis.skills import (
@@ -39,7 +39,7 @@ class Assistant:
             raise ValueError(
                 f"web_search must be one of {', '.join(websearch.MODES)}, not {web_search!r}."
             )
-        self.name = name
+        self._default_name = name
         self.memory = memory if memory is not None else Memory()
         self.registry = registry if registry is not None else build_default_registry()
         self.history: List[tuple[str, str]] = []
@@ -52,14 +52,25 @@ class Assistant:
             notify=notify,
         )
 
+    @property
+    def name(self) -> str:
+        """The name chosen with 'call yourself ...', else the constructor's."""
+
+        chosen = self.memory.get(muse.NAME_KEY)
+        return muse.assistant_name(self.memory) if chosen else self._default_name
+
     def greet(self) -> str:
         user = self.memory.get("user_name")
         who = f" {user}" if user else ""
-        return (
+        greeting = (
             f"{self.name} online.{who and ' Welcome back' + who + '.'}"
             " Type 'help' to see what I can do, 'help <topic>' to narrow it down,"
             " or 'exit' to leave."
         )
+        ideas = muse.greeting_suggestions(self.memory, self._context.now())
+        if ideas:
+            greeting += "\n" + "\n".join(f"Suggestion: {idea}" for idea in ideas)
+        return greeting
 
     def respond(self, message: str) -> str:
         """Return the assistant reply for ``message``."""
@@ -67,6 +78,7 @@ class Assistant:
         text = (message or "").strip()
         if not text:
             return "I am listening."
+        text = muse.strip_wake_name(text, self.memory)
         self._context.text = text
         resolved = self._resolve(text)
         if resolved is None:

@@ -1,5 +1,7 @@
 # jarvis
 
+<p align="center"><img src="site/assets/avatar.svg" width="120" height="120" alt="Jarvis's avatar: a cute, cream-coloured round companion with rosy cheeks"></p>
+
 Personal AI Companion — a small, dependency-free assistant you can run from your
 terminal.
 
@@ -31,6 +33,7 @@ take as long as that service or subprocess does.
 - [Time, dates and world clocks](#time-dates-and-world-clocks)
 - [Everyday maths and percentages](#everyday-maths-and-percentages)
 - [Small talk, names and notes](#small-talk-names-and-notes)
+- [Muse companion: your name, avatar and dinner parties](#muse-companion-your-name-avatar-and-dinner-parties)
 - [Poetry](#poetry)
 - [World knowledge](#world-knowledge)
 - [Traffic signs around the world](#traffic-signs-around-the-world)
@@ -120,7 +123,10 @@ Useful flags:
 Memory is a single JSON file (`~/.jarvis/memory.json` by default) holding what
 you asked Jarvis to keep — your name, your notes, your knowledge sources and
 your paper-trading portfolio (`paper_portfolio`) and the text to speech voice
-you chose (`voice`) —
+you chose (`voice`), and the Muse companion settings (`assistant_name`,
+`avatar`, `avatar_preset`, `personality`, `proactivity`, `grocery_list`,
+`meal_log` and `dietary_restrictions`; see
+[Muse companion](#muse-companion-your-name-avatar-and-dinner-parties)) —
 plus one internal counter, `support_tip_index`, which `emotional-support` uses
 to rotate through its coping suggestions. Deleting the file clears what is
 stored, but a later normal run writes it again; run with `--no-memory` to keep
@@ -168,6 +174,21 @@ matched in is defined in `src/jarvis/skills.py`.
 | coach | `coach me` |
 | self-care | `how do I take care of myself` |
 | uplift | `cheer me up` |
+
+### Muse companion
+
+| Skill | Example |
+| --- | --- |
+| assistant-name | `call yourself Friday` |
+| avatar | `wear a top hat` |
+| personality | `be more playful` |
+| proactivity | `be more proactive` |
+| suggestions | `any suggestions?` |
+| recipes | `recipe for mushroom risotto` |
+| grocery-list | `add eggs and milk to my grocery list` |
+| meal-log | `I had porridge for breakfast` |
+| dietary-restrictions | `Sam is vegetarian` |
+| dinner-party | `plan a dinner party for Sam and Priya on Saturday` |
 
 ### Health and fitness
 
@@ -439,6 +460,49 @@ variable. The reply says "about" whenever it had to round.
   `clear my notes`. A search finds the notes that contain every word you give,
   ignoring case, so `milk` finds `buy oat milk` but `parking` does not find
   `parked`.
+
+## Muse companion: your name, avatar and dinner parties
+
+These skills bring the everyday features of Meta's Muse companion to Jarvis.
+They work offline and keep what they learn in your memory file.
+
+- **Rename Jarvis** — `call yourself Friday`, `rename yourself to Agrippa` or
+  `can I call you Friday?`. Greetings, `who are you?` and `what did I name
+  you?` use the new name, and Jarvis answers to it as a wake word:
+  `hey Friday, what time is it?` or `Friday: what time is it?`. A name
+  without a greeting or a comma is left alone, so `Friday workout` still plans a
+  workout. `reset your name` (or `call yourself Jarvis`) goes back to Jarvis.
+  `call me ...` still sets *your* name.
+- **A cute avatar** — Jarvis has a round, rosy-cheeked avatar
+  ([`site/assets/avatar.svg`](site/assets/avatar.svg)), and in the terminal
+  `show your avatar` draws it in ASCII. Dress it up with `wear a top hat`
+  (also a party hat, crown, wizard hat, chef's hat, toga and laurel wreath, bow
+  tie, scarf, sunglasses or headphones, or `take off your hat`), recolour it with
+  `make your avatar blue`, change its face with `look sleepy` or
+  `show me a surprised face`, try a ready-made look with `redesign your avatar`,
+  and list everything with `avatar options`. `reset your avatar` restores the
+  default.
+- **Personality and proactivity** — `be more playful`, `set your personality
+  to formal` (friendly, cheerful, calm, playful, witty, formal or encouraging) changes how Jarvis greets
+  you. `be more proactive`, `set your proactivity to low` and `stop making
+  suggestions` control how many suggestions (none to three) are added to the
+  start-up greeting; `any suggestions?` asks for them at any time.
+- **Dietary restrictions** — `Sam is vegetarian`, `my friend Alex is allergic
+  to nuts`, `I am lactose intolerant`, `what can Priya eat?`,
+  `list dietary restrictions` and `forget Jo's diet`.
+- **Recipes and groceries** — a small built-in recipe book (`recipe for
+  pancakes`, `vegan recipes`), a grocery list (`add eggs and milk to my grocery
+  list`, `remove milk from my grocery list`, `clear my grocery list`) and
+  `turn the pancakes recipe into a grocery list`.
+- **Dinner parties** — `plan a dinner party for Sam and Priya on Saturday at
+  7pm` picks a starter, main and dessert that suit every remembered restriction
+  and drafts an invitation; `add the menu to my grocery list` adds the
+  ingredients.
+- **Meal log** — `I had porridge for breakfast`, `log lunch: chicken salad`,
+  `what did I eat today?` / `yesterday`, and `clear my meal log`.
+
+Not included: Muse's real-time video avatar, sending the invitations (Jarvis
+only drafts them), and booking appointments or buying products on your behalf.
 
 ## Poetry
 

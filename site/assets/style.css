@@ -38,6 +38,7 @@
   --c-research: #a3e635;
   --c-health: #f87171;
   --c-money: #e879f9;
+  --c-companion: #2dd4bf;
   --i-wellbeing: #f9a8d4;
   --i-creativity: #fcd34d;
   --i-maths: #67e8f9;
@@ -48,6 +49,7 @@
   --i-research: #bef264;
   --i-health: #fca5a5;
   --i-money: #f0abfc;
+  --i-companion: #5eead4;
 
   --radius: 18px;
   --radius-sm: 11px;
@@ -94,6 +96,7 @@
   --i-research: #3f6212;
   --i-health: #b91c1c;
   --i-money: #a21caf;
+  --i-companion: #0f766e;
   color-scheme: light;
 }
 
@@ -135,6 +138,7 @@
     --i-research: #3f6212;
     --i-health: #b91c1c;
     --i-money: #a21caf;
+    --i-companion: #0f766e;
     color-scheme: light;
   }
 }
@@ -150,6 +154,7 @@
 [data-category="accessibility"] { --cat: var(--c-accessibility); --cat-ink: var(--i-accessibility); }
 [data-category="memory"] { --cat: var(--c-memory); --cat-ink: var(--i-memory); }
 [data-category="everyday"] { --cat: var(--c-everyday); --cat-ink: var(--i-everyday); }
+[data-category="companion"] { --cat: var(--c-companion); --cat-ink: var(--i-companion); }
 
 /* Base ----------------------------------------------------------------- */
 
@@ -455,6 +460,23 @@ button { font: inherit; }
 }
 
 .hero-inner { display: flex; flex-direction: column; align-items: center; }
+
+.hero-avatar {
+  width: 112px;
+  height: 112px;
+  margin-bottom: 1rem;
+  filter: drop-shadow(0 12px 24px rgba(139, 92, 246, 0.35));
+  animation: avatar-bob 4s ease-in-out infinite;
+}
+
+@keyframes avatar-bob {
+  0%, 100% { transform: translateY(0); }
+  50% { transform: translateY(-6px); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .hero-avatar { animation: none; }
+}
 
 .pill {
   display: inline-flex;

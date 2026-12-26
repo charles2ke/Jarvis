@@ -93,6 +93,24 @@ CATEGORIES: Tuple[Tuple[str, str, str, Tuple[str, ...]], ...] = (
         ),
     ),
     (
+        "companion",
+        "Muse companion",
+        "Rename Jarvis, dress up its cute avatar, tune its personality, and let it plan "
+        "meals, groceries and dinner parties around your friends' diets.",
+        (
+            "assistant-name",
+            "avatar",
+            "personality",
+            "proactivity",
+            "suggestions",
+            "dietary-restrictions",
+            "dinner-party",
+            "recipes",
+            "grocery-list",
+            "meal-log",
+        ),
+    ),
+    (
         "health",
         "Health & fitness",
         "Reviewed cancer information from beat-it and the workout weekly plan.",
