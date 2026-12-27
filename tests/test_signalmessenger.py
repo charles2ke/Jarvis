@@ -109,6 +109,13 @@ class SignalSkillTests(unittest.TestCase):
                 )
                 self.assertIn(f"Set {ENABLE}=1 to let me send it through 'signal-cli'.", reply)
 
+    def test_message_content_keeps_a_trailing_assistant_name(self):
+        self.assistant.respond("call yourself Friday")
+        reply = self.assistant.respond(
+            "send a signal message to +15551234567 saying hello, Friday"
+        )
+        self.assertIn("  hello, Friday\nI have not sent it.", reply)
+
     def test_other_skills_keep_their_phrases(self):
         cases = {
             "what does a flashing red signal mean": "traffic-signs",
