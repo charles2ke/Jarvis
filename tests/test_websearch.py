@@ -314,14 +314,18 @@ class ProviderTests(unittest.TestCase):
             with self.subTest(url=url):
                 self.assertFalse(websearch.is_public_url(url))
         self.assertTrue(websearch.is_public_url("https://en.wikipedia.org/wiki/Bell"))
-        resolver = lambda host, port: [(2, 1, 6, "", ("10.0.0.7", 0))]
+        def resolver(host, port):
+            return [(2, 1, 6, "", ("10.0.0.7", 0))]
+
         self.assertFalse(websearch._resolves_publicly("rebind.example", resolver))
 
         def unknown(host, port):
             raise socket.gaierror("Name or service not known")
 
         self.assertFalse(websearch._resolves_publicly("nowhere.example", unknown))
-        public = lambda host, port: [(2, 1, 6, "", ("1.1.1.1", 0))]
+        def public(host, port):
+            return [(2, 1, 6, "", ("1.1.1.1", 0))]
+
         self.assertTrue(websearch._resolves_publicly("one.example", public))
 
     def test_pages_are_refused_when_the_connection_reaches_a_private_address(self):

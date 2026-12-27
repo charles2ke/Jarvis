@@ -1,21 +1,14 @@
 # Security Policy
 
-## Supported Versions
+## Supported versions
 
-Use this section to tell people about which versions of your project are
-currently being supported with security updates.
+Only the latest release in the `0.1.x` series receives security fixes. Upgrade
+to the latest release before reporting an issue.
 
-| Version | Supported          |
-| ------- | ------------------ |
-| 5.1.x   | :white_check_mark: |
-| 5.0.x   | :x:                |
-| 4.0.x   | :white_check_mark: |
-| < 4.0   | :x:                |
+## Reporting a vulnerability
 
-## Reporting a Vulnerability
-
-Use this section to tell people how to report a vulnerability.
-
-Tell them where to go, how often they can expect to get an update on a
-reported vulnerability, what to expect if the vulnerability is accepted or
-declined, etc.
+Please use GitHub's **Report a vulnerability** option in this repository's
+Security tab to send a private report. Do not disclose suspected vulnerabilities
+in a public issue. Maintainers aim to acknowledge reports within five business
+days and provide a status update within 30 days. Please allow time for a fix and
+coordinated disclosure before publishing details.

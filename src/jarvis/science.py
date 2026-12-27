@@ -132,8 +132,8 @@ def solve_equation(text: str) -> Optional[str]:
     """Solve a linear or quadratic equation such as ``2x + 3 = 11``."""
 
     match = re.search(
-        rf"(?:solve|find(?:\s+the)?\s+(?:value\s+of\s+)?)?\s*"
-        rf"(?P<equation>[^=]*=[^=]*?)\s*(?:for\s+(?P<var>[a-z]))?\s*[.?!]?\s*$",
+        r"(?:solve|find(?:\s+the)?\s+(?:value\s+of\s+)?)?\s*"
+        r"(?P<equation>[^=]*=[^=]*?)\s*(?:for\s+(?P<var>[a-z]))?\s*[.?!]?\s*$",
         text.strip(),
         re.IGNORECASE,
     )
