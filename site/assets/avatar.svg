@@ -1,0 +1,31 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 160 160" role="img" aria-labelledby="avatar-title">
+  <title id="avatar-title">Jarvis's avatar: a steel-blue armoured helmet with a glowing visor and orange fins</title>
+  <defs>
+    <linearGradient id="armour" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#94a3b8"/>
+      <stop offset=".45" stop-color="#475569"/>
+      <stop offset="1" stop-color="#1e293b"/>
+    </linearGradient>
+    <linearGradient id="fin" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#fdba74"/>
+      <stop offset="1" stop-color="#ea580c"/>
+    </linearGradient>
+    <linearGradient id="visor" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#0891b2"/>
+      <stop offset=".5" stop-color="#cffafe"/>
+      <stop offset="1" stop-color="#0891b2"/>
+    </linearGradient>
+  </defs>
+  <ellipse cx="80" cy="152" rx="42" ry="5" fill="#000" opacity=".2"/>
+  <path d="M30 58l-14-20 4 34z" fill="url(#fin)" stroke="#7c2d12" stroke-width="2" stroke-linejoin="round"/>
+  <path d="M130 58l14-20-4 34z" fill="url(#fin)" stroke="#7c2d12" stroke-width="2" stroke-linejoin="round"/>
+  <rect x="26" y="18" width="108" height="122" rx="46" fill="url(#armour)" stroke="#0f172a" stroke-width="2.5"/>
+  <path d="M80 18v30" stroke="#cbd5e1" stroke-width="3" stroke-linecap="round" opacity=".7"/>
+  <rect x="36" y="62" width="88" height="26" rx="13" fill="#0f172a"/>
+  <rect x="40" y="66" width="80" height="18" rx="9" fill="url(#visor)"/>
+  <circle cx="62" cy="75" r="4" fill="#fff"/>
+  <circle cx="98" cy="75" r="4" fill="#fff"/>
+  <rect x="50" y="102" width="60" height="22" rx="11" fill="#334155" stroke="#0f172a" stroke-width="2"/>
+  <path d="M60 113h40" stroke="#22d3ee" stroke-width="3" stroke-linecap="round"/>
+  <path d="M44 34c8-8 18-11 28-12" fill="none" stroke="#fff" stroke-width="4" stroke-linecap="round" opacity=".4"/>
+</svg>
