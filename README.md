@@ -132,9 +132,9 @@ building the static site to override its public base URL.
   skipping those tests. The live-web integration test remains non-blocking
   because it depends on an external public service.
 - **Done — security controls:** credentials for optional integrations come from
-  environment variables, not source files. Dependabot and CodeQL run through
-  GitHub; secret scans run on pull requests and pushes to `main`. Actions are
-  pinned to commit SHAs.
+  environment variables, not source files. GitHub's enabled default CodeQL
+  setup scans Python; secret scans run on pull requests and pushes to `main`.
+  Actions are pinned to commit SHAs.
   Vulnerability reports can be sent privately as described in [SECURITY.md](SECURITY.md).
 - **Done — documentation and releases:** setup, architecture, deployment
   boundaries, configuration, and development are documented here and in
