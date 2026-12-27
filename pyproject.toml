@@ -1,5 +1,5 @@
 [build-system]
-requires = ["setuptools>=77"]
+requires = ["setuptools==84.2.1"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -14,6 +14,13 @@ license-files = ["LICENSE"]
 [project.scripts]
 jarvis = "jarvis.cli:main"
 
+[project.optional-dependencies]
+test = [
+    "greenlet==3.5.6",
+    "playwright==1.66.1",
+    "ruff==0.17.8",
+]
+
 [tool.setuptools.packages.find]
 where = ["src"]
 
@@ -23,3 +30,9 @@ jarvis = ["bridges/*.mjs"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["src"]
+
+[tool.ruff]
+target-version = "py310"
+
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F"]
