@@ -40,7 +40,7 @@ _ANY_LIST = (
 PATTERNS = (
     # Adding. "... to my shopping list" is left to the grocery-list skill.
     VERBATIM_POLITE + r"(?!add\s+an?\s+note\b|write\s+(?:me\s+)?(?:\S+\s+){0,2}?"
-    r"(?:poem|haiku|limerick|acrostic|couplet|verse|ode)\b)"
+    r"(?:poem|haiku|limerick|acrostic|couplet|verse|ode)\s+(?:about|for|on|in)\b)"
     r"(?:add|put|write)\s+(?P<add>(?s:.+?))\s+(?:to|on(?:to)?)\s+" + _WHERE + _END,
     VERBATIM_POLITE + r"(?:add|create|new)\s+(?:an?\s+)?(?:new\s+)?(?P<todo>to[\s-]?do|task)"
     r"(?:\s+item)?\s*(?::|\bto\b)\s*(?P<add>(?s:.+?))" + _END,
@@ -127,7 +127,7 @@ def _named(groups: Dict[str, Optional[str]], memory: Memory) -> str:
 
 def _canonical(text: str) -> str:
     name = flatten(text).lower().strip(" .!?\"'")
-    name = re.sub(r"^(?:my|the|our|on|to)\s+|\s+(?:check)?list$", "", name)
+    name = re.sub(r"^(?:(?:on|to(?!\s+dos?\b))\s+)?(?:(?:my|the|our)\s+)?|\s+(?:check)?list$", "", name)
     if re.fullmatch(_TODO, name):
         return TODO
     return SHOPPING if re.fullmatch(_SHOPPING, name) else name
@@ -340,8 +340,10 @@ def follow_up(text: str, data: Dict[str, Any], context: Any) -> Optional[str]:
         known = name in (TODO, SHOPPING) or _entries(memory, name) is not None
         if not known and not re.fullmatch(r"[a-z][\w'-]*(?:\s+[\w'-]+){0,2}", name):
             return None
+        if not known and context.is_request(text):
+            return None
         if not known and not re.search(r"\blist\W*$", text, re.IGNORECASE):
-            if " " in name or context.is_request(text):
+            if " " in name:
                 return None
             return context.ask(
                 f"You have no {name} list yet. Say '{name} list' to start one, or 'never mind'.",

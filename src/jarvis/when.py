@@ -38,6 +38,12 @@ _CANNOT_REPEAT = re.compile(
     r"\b(?:(?:on|of)\s+)?(?:(?:every|each)\s+(?:\S+\s+)?(?:second|minute|hour|day|week|weekend"
     r"|fortnight|month|quarter|year)s?|hourly|weekly|monthly|yearly)\b"
 )
+_NAMES_DAY = re.compile(
+    rf"\b(?:every|each|daily|today|tonight|tomorrow|this|next|{_DAY_NAMES}s?|{dates.MONTH_PATTERN}"
+    r"|\d{4}-\d{1,2}-\d{1,2}|\d{1,2}/\d{1,2}(?:/\d+)?)\b",
+    re.IGNORECASE,
+)
+_ABOUT = frozenset({"for", "about", "by", "due", "before", "until", "from", "since"})
 _PART = re.compile(
     r"\b(?:(?:in|on)\s+the\s+|this\s+|at\s+)?(?P<part>morning|afternoon|evening|night)\b"
 )
@@ -183,7 +189,7 @@ def _parse_clock(key: str, now: datetime, meridiem: str) -> Optional[When]:
         part, weekday = found["part"] or "", found["weekday"] or ""
         key = _cut(key, found)
     elif found := _CANNOT_REPEAT.search(key):
-        rest = _cut(key, found)
+        rest = _CANNOT_REPEAT.sub(" ", key).strip()
         if rest and _parse_clock(rest, now, meridiem or "am") is None:
             return None  # A sentence that mentions "every month", not a time.
         raise WhenError(
@@ -281,7 +287,9 @@ def split(text: str, now: datetime) -> Tuple[str, str]:
     )
     leading = " ".join(words[:first]).rstrip(",:")
     if leading and trailing:
-        both = join(leading, trailing, now)
+        # "for tomorrow" says what the task is about, not when to be told.
+        about = first < last and words[last - 1].lower() in _ABOUT
+        both = "" if about else join(leading, trailing, now)
         if both:
             return " ".join(words[first:last]), both
         # "in 5 minutes to call mum at 5pm": the second time is part of the task.
@@ -290,8 +298,13 @@ def split(text: str, now: datetime) -> Tuple[str, str]:
 
 
 def join(first: str, second: str, now: datetime) -> str:
-    """One time made of two parts, such as "7am" and "tomorrow", or ``""``."""
+    """One time made of two parts, such as "7am" and "tomorrow", or ``""``.
 
+    Two parts that each name a day are two times: "every monday" and "on friday".
+    """
+
+    if _NAMES_DAY.search(first) and _NAMES_DAY.search(second):
+        return ""
     for both in (f"{first} {second}", f"{second} {first}"):
         try:
             if parse(both, now) is not None:

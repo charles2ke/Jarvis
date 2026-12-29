@@ -486,9 +486,9 @@ arguments, never through a shell.
 
 ### Questions back
 
-When something is missing, Jarvis asks once: `set an alarm` gets `For when?`,
-and `in five minutes` answers it. `never mind` cancels, a question lapses after
-five minutes, and any other request is simply answered, with a note that the
+When something is missing, Jarvis asks for it: `set an alarm` gets `For when?`,
+and `in five minutes` answers it. `never mind` or `no` cancels, a question lapses
+after five minutes, and any other request is simply answered, with a note that the
 question was dropped.
 
 ### Lists

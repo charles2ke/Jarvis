@@ -360,7 +360,9 @@ def handle(match: "re.Match[str]", context: Any) -> str:
             # "remind me of the capital of France" is a question for another skill.
             from jarvis.skills import _continue_after
 
-            return _continue_after(SKILL, match, context)
+            answer = _continue_after(SKILL, match, context, default="")
+            if answer:
+                return answer
     return _set(groups, context)
 
 
@@ -377,7 +379,11 @@ def follow_up(text: str, data: Dict[str, Any], context: Any) -> Optional[str]:
         if number is None:
             chosen = _find(entries, answer)
         elif number in data["shown"]:  # The list may have moved on since the question.
-            chosen = [entry for entry in entries if entry == data["shown"][number]][:1]
+            shown = data["shown"][number]
+            # A repeating one that went off in the meantime has only moved on.
+            fixed = ("kind", "text", "repeat") if shown.get("repeat") else tuple(shown)
+            alike = [e for e in entries if all(e.get(key) == shown.get(key) for key in fixed)]
+            chosen = ([e for e in alike if e == shown] or alike)[:1]
             if not chosen:
                 return "That one has just gone off, so there is nothing to cancel."
         else:

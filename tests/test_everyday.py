@@ -73,6 +73,12 @@ class WhenTests(unittest.TestCase):
             "on friday to pay the rent at 9am": ("to pay the rent", datetime(2027, 1, 1, 9), ""),
             "to call mum on friday 1 january at 5pm": ("to call mum", datetime(2027, 1, 1, 17), ""),
             "to call mum 2 january at 5pm": ("to call mum", datetime(2027, 1, 2, 17), ""),
+            "every monday at 9am to submit the report on friday": (
+                "to submit the report on friday", datetime(2027, 1, 4, 9), "weekly"),
+            "every friday to order pizza for saturday": ("to order pizza for saturday", datetime(2027, 1, 1, 9), "weekly"),
+            "at 8pm to lay out clothes for tomorrow": ("to lay out clothes for tomorrow", datetime(2026, 12, 29, 20), ""),
+            "on friday to email bob about 5 january": ("to email bob about 5 january", datetime(2027, 1, 1, 9), ""),
+            "on monday to pay the bill due 6 january": ("to pay the bill due 6 january", datetime(2027, 1, 4, 9), ""),
             "in 5 minutes to call mum at 5pm": ("to call mum at 5pm", TUESDAY + timedelta(minutes=5), ""),
         }
         for text, (task, at, repeat) in cases.items():
@@ -282,6 +288,19 @@ class ReminderTests(EverydayTestCase):
         self.assertIn("just gone off", self.say("1"))
         self.assertEqual(len(self.memory.get("reminders")), 1)
 
+    def test_a_repeating_alarm_that_went_off_can_still_be_cancelled(self):
+        self.say("set an alarm every day at 3:02pm", "set an alarm for 6pm", "cancel my alarm")
+        self.assertEqual(len(self.later(minutes=3)), 1)
+        self.assertIn("15:02", self.say("1"))
+        self.assertEqual(len(self.memory.get("reminders")), 1)
+
+    def test_remind_me_of_something_without_a_time(self):
+        self.assertEqual(self.say("remind me of my appointment"), "For when?")
+        self.assertIn("my appointment", self.say("tomorrow at 9am"))
+
+    def test_an_endless_answer(self):
+        self.assertTrue(self.say("set an alarm", "every month " * 3000))
+
     def test_an_alarm_for_a_day_and_an_hour(self):
         self.assertIn("morning or in the evening", self.say("set an alarm for 8 tomorrow"))
         self.assertIn("Alarm set for tomorrow at 08:00", self.say("morning"))
@@ -415,6 +434,19 @@ class ChecklistTests(EverydayTestCase):
             with self.subTest(answer=answer):
                 self.say("add soap to the list", answer, "never mind")
                 self.assertIsNone(self.memory.get("checklists"))
+
+    def test_a_request_about_a_list_is_not_a_list_name(self):
+        for request in ("show my shopping list", "delete my work list", "clear my shopping list",
+                        "show my list", "show my to-do list"):
+            with self.subTest(request=request):
+                self.say("add milk to my list")
+                self.assertNotIn("Added", self.say(request))
+                self.assertIsNone(self.memory.get("checklists"))
+
+    def test_to_do_written_as_two_words(self):
+        self.assertIn("your to-do list: soap", self.say("add soap to my to do list"))
+        self.assertIn("soap", self.say("show my to do list"))
+        self.assertIn("verse 3 homework", self.say("write verse 3 homework on my todo list"))
 
     def test_an_unknown_item(self):
         self.assertIn("could not find 'unicorn'", self.say("tick off unicorn"))
