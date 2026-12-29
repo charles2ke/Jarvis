@@ -55,7 +55,10 @@ def claim(memory: Memory, now: datetime) -> Optional[bool]:
         return None
     late = now - entry["due"] > timedelta(hours=3)
     following = when.following(entry["due"], entry["repeat"], now)
-    memory.set(KEY, {**entry, "due": (following or now).isoformat()})
+    try:
+        memory.set(KEY, {**entry, "due": (following or now).isoformat()})
+    except OSError:
+        pass  # Moved on in RAM at least, so this session briefs once.
     return None if late else entry["only_if_needed"]
 
 
@@ -154,9 +157,6 @@ def handle(match: "re.Match[str]", context: Any) -> str:
 
 
 def follow_up(text: str, data: Dict[str, Any], context: Any) -> Optional[str]:
-    try:
-        if when.parse(text, context.now(), "am") is None:
-            return None
-    except when.WhenError:
-        pass
+    if not when.answers(text, context.now(), context.is_request, "am"):
+        return None
     return _schedule(text, False, context)

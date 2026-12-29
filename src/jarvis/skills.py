@@ -3172,7 +3172,8 @@ _SIGNAL_ADDRESS = (
 )
 # "signal mom: on my way": a name needs the colon, so a question about signals does not fit.
 _SIGNAL_NAME = (
-    r"(?P<recipient>(?!(?:process(?:ing|ors?)|strength|theory|analysis|handling|handlers?|jamming"
+    r"(?P<recipient>(?![^:\n]*\b(?:to|ratio|detection|theorem|generator|integrity"
+    r"|process(?:ing|ors?)|strength|theory|analysis|handling|handlers?|jamming"
     r"|boosters?|flares?|flow|paths?|pathways?|transduction|intelligence|noise|levels?|loss"
     r"|lights?|flags?|words?|app|messenger)\b)[^\W\d_][\w'\u2019.-]*(?:\s+[\w'\u2019.-]+){0,3})"
 )

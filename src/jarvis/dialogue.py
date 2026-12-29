@@ -24,7 +24,7 @@ CANCEL_PATTERN = (
     r"^\s*(?:(?:no|oh|actually)[,.]?\s+)?(?:never\s*mind|cancel(?:\s+(?:that|it))?"
     r"|forget\s+(?:about\s+)?(?:it|that)|leave\s+it|don'?t\s+bother|stop)\s*[.!]*\s*$"
 )
-_CANCEL = re.compile(CANCEL_PATTERN, re.IGNORECASE)
+_CANCEL = re.compile(CANCEL_PATTERN + r"|^\s*(?:no|nope|none|no\s+thanks?(?:\s+you)?)\s*[.!]*\s*$", re.I)
 
 
 @dataclass

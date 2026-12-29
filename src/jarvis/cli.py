@@ -7,6 +7,7 @@ import os
 import sys
 import time
 from contextlib import nullcontext
+from itertools import chain
 from typing import List, Optional, Sequence
 
 from jarvis import __version__, listen, plugins, websearch
@@ -284,7 +285,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
 
     if args.check_reminders:
         assistant = Assistant(registry, memory, web_search=web_search, notify=notify)
-        for notice in assistant.due_notices():
+        for notice in chain.from_iterable(iter(assistant.due_notices, [])):
             print(style.highlight(notice))
         return 0
 
@@ -343,7 +344,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     # Piped sessions stay predictable: reminders wait for a real one.
     live = not piped and sys.stdin is not None and sys.stdin.isatty()
     if live:
-        for notice in assistant.due_notices():
+        for notice in chain.from_iterable(iter(assistant.due_notices, [])):
             print(style.reply(notice))
             say(notice)
     with Ticker(assistant.due_notices, announce) if live else nullcontext():

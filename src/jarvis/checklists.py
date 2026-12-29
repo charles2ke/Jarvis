@@ -28,7 +28,7 @@ _OUR = r"(?:(?:my|the|our)\s+)"
 _SHOPPING = r"(?:grocery|groceries|shopping)"
 _TODO = r"(?:to[\s-]?dos?|tasks?)"
 _NAME = (
-    r"(?P<list>(?!(?:" + _SHOPPING + r"|note|reading\s+comprehension|braille|this|that|a|an|my|the|our)\b)"
+    r"(?P<list>(?!(?:" + _SHOPPING + r"|note|reading\s+comprehension|braille|this|that|a|an|my|the|our|do)\b)"
     r"[a-z][\w'-]*(?:\s+[\w'-]+){0,2}?)\s+(?:check)?list"
 )
 _WHERE = rf"(?:{_OUR}?{_NAME}|{_OUR}?(?P<todo>{_TODO}(?:\s+list)?)|{_OUR}(?P<bare>list))"
@@ -39,7 +39,9 @@ _ANY_LIST = (
 
 PATTERNS = (
     # Adding. "... to my shopping list" is left to the grocery-list skill.
-    VERBATIM_POLITE + r"(?:add|put|write)\s+(?P<add>(?s:.+?))\s+(?:to|on(?:to)?)\s+" + _WHERE + _END,
+    VERBATIM_POLITE + r"(?!add\s+an?\s+note\b|write\s+(?:me\s+)?(?:\S+\s+){0,2}?"
+    r"(?:poem|haiku|limerick|acrostic|couplet|verse|ode)\b)"
+    r"(?:add|put|write)\s+(?P<add>(?s:.+?))\s+(?:to|on(?:to)?)\s+" + _WHERE + _END,
     VERBATIM_POLITE + r"(?:add|create|new)\s+(?:an?\s+)?(?:new\s+)?(?P<todo>to[\s-]?do|task)"
     r"(?:\s+item)?\s*(?::|\bto\b)\s*(?P<add>(?s:.+?))" + _END,
     VERBATIM_POLITE + r"(?P<todo>to[\s-]?do)\s*:\s*(?P<add>(?s:.+?))" + _END,
@@ -335,10 +337,16 @@ def follow_up(text: str, data: Dict[str, Any], context: Any) -> Optional[str]:
         return _change(memory, data["action"], data["list"], [found[0][1]])
     name = _canonical(text)
     if data["slot"] == "add":
-        if not re.fullmatch(r"[a-z][\w'-]*(?:\s+[\w'-]+){0,2}", name) or (
-            name not in (TODO, SHOPPING) and context.is_request(text)
-        ):
+        known = name in (TODO, SHOPPING) or _entries(memory, name) is not None
+        if not known and not re.fullmatch(r"[a-z][\w'-]*(?:\s+[\w'-]+){0,2}", name):
             return None
+        if not known and not re.search(r"\blist\W*$", text, re.IGNORECASE):
+            if " " in name or context.is_request(text):
+                return None
+            return context.ask(
+                f"You have no {name} list yet. Say '{name} list' to start one, or 'never mind'.",
+                SKILL, slot="add", text=data["text"],
+            )
         return _add(memory, name, data["text"])
     if name != SHOPPING and _entries(memory, name) is None:
         return None

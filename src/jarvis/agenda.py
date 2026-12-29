@@ -354,14 +354,17 @@ def between(calendar_: Calendar, start: datetime, end: datetime) -> Tuple[List[E
             continue
         span = entry.event.end - entry.event.start
         noted: List[str] = []
-        for moment in _starts(entry, end, noted):
-            here = _local(moment)
-            if here in entry.skipped or (entry.replaces is None and (entry.uid, here) in replaced):
-                continue
-            finish = _local(moment + span)
-            if here < end and (finish > start or (finish == here and here >= start)):
-                event = entry.event
-                found.append(Event(event.title, here, finish, event.all_day, event.place))
+        try:
+            for moment in _starts(entry, end, noted):
+                here = _local(moment)
+                if here in entry.skipped or (entry.replaces is None and (entry.uid, here) in replaced):
+                    continue
+                finish = _local(moment + span)
+                if here < end and (finish > start or (finish == here and here >= start)):
+                    event = entry.event
+                    found.append(Event(event.title, here, finish, event.all_day, event.place))
+        except (OverflowError, ValueError):
+            noted.append(f"'{entry.event.title}' has a date I cannot use, so I left it out.")
         problems += [note for note in noted if note not in problems]
     unique = {(event.start, event.end, event.title): event for event in found}
     return sorted(unique.values(), key=lambda e: (e.start.date(), not e.all_day, e.start)), problems

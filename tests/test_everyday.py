@@ -64,6 +64,26 @@ class WhenTests(unittest.TestCase):
             with self.subTest(text=text):
                 self.assertEqual(when.parse(text, TUESDAY).at, expected)
 
+    def test_a_time_in_two_parts(self):
+        cases = {
+            "tomorrow to call mum at 5pm": ("to call mum", datetime(2026, 12, 30, 17), ""),
+            "at 5pm to call bob tomorrow": ("to call bob", datetime(2026, 12, 30, 17), ""),
+            "every day to take my pills at 8am": ("to take my pills", datetime(2026, 12, 30, 8), "daily"),
+            "every monday to put the bins out at 7pm": ("to put the bins out", datetime(2027, 1, 4, 19), "weekly"),
+            "on friday to pay the rent at 9am": ("to pay the rent", datetime(2027, 1, 1, 9), ""),
+            "to call mum on friday 1 january at 5pm": ("to call mum", datetime(2027, 1, 1, 17), ""),
+            "to call mum 2 january at 5pm": ("to call mum", datetime(2027, 1, 2, 17), ""),
+            "in 5 minutes to call mum at 5pm": ("to call mum at 5pm", TUESDAY + timedelta(minutes=5), ""),
+        }
+        for text, (task, at, repeat) in cases.items():
+            with self.subTest(text=text):
+                found, moment = when.split(text, TUESDAY)
+                self.assertEqual((found, when.parse(moment, TUESDAY)), (task, when.When(at, repeat)))
+
+    def test_a_date_that_contradicts_itself(self):
+        with self.assertRaisesRegex(when.WhenError, "not a Saturday"):
+            when.parse("saturday 1 january 2027 at 5pm", TUESDAY)
+
     def test_unclear_and_impossible_times(self):
         with self.assertRaises(when.Ambiguous):
             when.parse("7", TUESDAY)
@@ -96,6 +116,10 @@ class RoutingTests(EverydayTestCase):
             "text the police in France": "emergency-text",
             "calculate 21 * 2": "calculator",
             "set your voice to Daniel": "set-voice",
+            "write a poem on my to-do list": "poetry",
+            "write a haiku about my to do list": "poetry",
+            "create a reminder poem": "poetry",
+            "remember my city is paris": "add-note",
         }
         for text, skill in cases.items():
             with self.subTest(text=text):
@@ -113,6 +137,14 @@ class RoutingTests(EverydayTestCase):
             with self.subTest(text=text):
                 found = self.jarvis._resolve(text)
                 self.assertNotIn(found and found[0].name, (*EVERYDAY, "signal-message"))
+
+    def test_facts_and_terms_reach_the_skill_they_did_before(self):
+        self.assertIn("Paris", self.say("remind me of the capital of france"))
+        self.assertIn("'atlas' skill", self.say("why"))
+        for text in ("signal to noise ratio: what is it?", "signal detection theory: explain"):
+            with self.subTest(text=text):
+                self.assertNotIn("no contact", self.say(text))
+        self.assertIn("no contact called 'mom'", self.say("signal mom: I feel anxious"))
 
     def test_a_crisis_is_never_filed_away(self):
         for text in (
@@ -162,6 +194,19 @@ class FollowUpTests(EverydayTestCase):
         self.say("set an alarm")
         self.now += timedelta(minutes=6)
         self.assertEqual(self.say("7am"), FALLBACK_RESPONSE)
+
+    def test_a_mention_of_time_is_not_an_answer(self):
+        for question in ("set an alarm", "schedule a briefing"):
+            for message, expected in (
+                ("signal +15551234567: I see him every month", "I see him every month"),
+                ("signal +15551234567: 7am", "Signal message for"),
+                ("how many babies are born every hour?", FALLBACK_RESPONSE),
+                ("what happens every year", FALLBACK_RESPONSE),
+            ):
+                with self.subTest(question=question, message=message):
+                    self.assertIn(expected, self.say(question, message))
+        self.assertIn("I can only repeat", self.say("set an alarm", "every hour"))
+        self.assertEqual(self.say("no"), "Okay, never mind.")
 
     def test_a_crisis_ends_the_question(self):
         self.assertEqual(self.say("set a reminder", "I want to die"), CRISIS_RESPONSE)
@@ -223,6 +268,44 @@ class ReminderTests(EverydayTestCase):
         self.assertIn("Which one", self.say("cancel my timer"))
         self.assertIn("egg", self.say("2"))
         self.assertEqual(len(self.memory.get("reminders")), 1)
+
+    def test_the_number_means_the_one_that_was_shown(self):
+        for minutes, name in ((5, "ann"), (30, "bob"), (60, "cat")):
+            self.say(f"remind me to call {name} in {minutes} minutes")
+        self.say("cancel my reminder")
+        self.now += timedelta(minutes=5) - timedelta(seconds=30)
+        self.say("cancel my reminder")
+        self.assertEqual(self.later(seconds=30), ["Reminder: call ann."])
+        self.assertIn("call bob", self.say("2"))
+        self.say("remind me to call dan in 1 minute", "cancel my reminder")
+        self.later(minutes=1)
+        self.assertIn("just gone off", self.say("1"))
+        self.assertEqual(len(self.memory.get("reminders")), 1)
+
+    def test_an_alarm_for_a_day_and_an_hour(self):
+        self.assertIn("morning or in the evening", self.say("set an alarm for 8 tomorrow"))
+        self.assertIn("Alarm set for tomorrow at 08:00", self.say("morning"))
+        self.assertIn("morning or in the evening", self.say("set an alarm tomorrow for 8"))
+        self.assertIn("Alarm set for tomorrow at 07:00", self.say("set a 7am alarm for tomorrow"))
+        self.assertIn("Alarm 'tea' set for", self.say("set an alarm called tea for tomorrow at 7am"))
+
+    def test_nothing_is_lost_when_saving_or_the_briefing_fails(self):
+        self.say("schedule a briefing every day at 3:30pm", "remind me to eat at 3:30pm")
+        self.now += timedelta(minutes=30)
+        with mock.patch.object(self.memory, "_save", side_effect=OSError(28, "No space left")):
+            told = self.jarvis.due_notices()
+            self.assertEqual(told[0], "Reminder: eat.")
+            self.assertIn("No space left", told[1])
+            with mock.patch.object(briefing, "compose", side_effect=RuntimeError("oops")):
+                self.assertIn("could not prepare it (oops)", self.jarvis.due_notices()[0])
+            self.assertEqual(self.jarvis.due_notices(), [])
+
+    def test_odd_numbers_do_not_crash(self):
+        self.say("set a tea timer for 3 minutes")
+        for text in ("cancel reminder ²", "²-day forecast for Paris", "99999999999 day forecast for Paris",
+                     "remind me to eat in 99999999999999 days", "set an alarm for 99:99"):
+            with self.subTest(text=text):
+                self.assertTrue(self.say(text))
 
     def test_repeats_move_on(self):
         self.say("remind me to take the bins out every monday at 7pm")
@@ -323,8 +406,15 @@ class ChecklistTests(EverydayTestCase):
 
     def test_the_list_means_the_last_one_or_is_asked_for(self):
         self.assertIn("Which list", self.say("add soap to the list"))
-        self.assertIn("hiking list: soap", self.say("hiking"))
+        self.assertIn("You have no hiking list yet", self.say("hiking"))
+        self.assertIn("hiking list: soap", self.say("hiking list"))
         self.assertIn("hiking list: rope", self.say("add rope to the list"))
+
+    def test_an_answer_that_names_no_list_makes_none(self):
+        for answer in ("no", "I don't know", "yes", "calculate 2 + 2"):
+            with self.subTest(answer=answer):
+                self.say("add soap to the list", answer, "never mind")
+                self.assertIsNone(self.memory.get("checklists"))
 
     def test_an_unknown_item(self):
         self.assertIn("could not find 'unicorn'", self.say("tick off unicorn"))

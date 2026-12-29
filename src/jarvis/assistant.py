@@ -27,6 +27,11 @@ _TRAILING_WAKE_CONVERSATION_SKILLS = frozenset(
 # Skills about the conversation itself: "why" explains the message before them.
 _META_SKILLS = frozenset({"why", "correct-route", "never-mind", "listen"})
 
+# Messages to other people and calls for help are never the answer to a question.
+_NEVER_AN_ANSWER = frozenset(
+    {"crisis-support", "signal-message", "emergency-call", "emergency-text", "emergency-share"}
+)
+
 
 class Assistant:
     """Routes user requests to the first skill that understands them.
@@ -112,10 +117,12 @@ class Assistant:
         pending = dialogue.take(self.memory, context.now())
         if pending is None or _never_search(context, text):
             return self._route(text)
+        resolved = self._resolve(text)
+        urgent = resolved is not None and resolved[0].name in _NEVER_AN_ANSWER
         if dialogue.is_cancel(text):
             return "Okay, never mind."
         skill = self.registry.get(pending.skill)
-        if skill is not None and skill.follow_up is not None:
+        if skill is not None and skill.follow_up is not None and not urgent:
             reply = skill.follow_up(text, pending.data, context)
             if reply is not None:
                 self._private = True
@@ -162,7 +169,8 @@ class Assistant:
         """Return the reminders and the briefing that are due, and notify about them.
 
         Safe to call from another thread; returns nothing while a reply is being
-        prepared, so call it again later.
+        prepared, so call it again later. A briefing waits until no reminder is
+        due, because its weather can take a while; call until nothing is returned.
         """
 
         context = self._context
@@ -171,13 +179,16 @@ class Assistant:
         try:
             now = context.now()
             notices = reminders.fire(self.memory, now)
-            brief = briefing.claim(self.memory, now)
+            brief = None if notices else briefing.claim(self.memory, now)
         finally:
             self._lock.release()
         if brief is not None:  # Reads the weather, so the lock is not held.
-            text = briefing.compose(
-                self.memory, now, web=context.web_search != "off", only_if_needed=brief
-            )
+            try:
+                text = briefing.compose(
+                    self.memory, now, web=context.web_search != "off", only_if_needed=brief
+                )
+            except Exception as exc:  # never let a briefing stop the reminders
+                text = f"Briefing: I could not prepare it ({exc})."
             if text:
                 notices.append(text)
         for notice in list(notices):

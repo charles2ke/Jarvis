@@ -46,7 +46,7 @@ PATTERNS = (
     # Setting. Text is matched as typed, so numbers in it are kept.
     VERBATIM_POLITE + r"(?:set|start|create|make|add|give\s+me)\s+(?:me\s+)?(?:up\s+)?"
     r"(?:an?\s+|another\s+|my\s+|the\s+)?(?:new\s+)?(?P<label>(?:[^\s.?!]+\s+){0,5}?)" + _KIND
-    + r"(?:(?=\s|[:,])[\s:,]*(?P<body>(?s:.+?)))?" + _END,
+    + r"(?!\s+(?:poem|haiku|limerick|acrostic|couplet|verse|ode)\b)(?:(?=\s|[:,])[\s:,]*(?P<body>(?s:.+?)))?" + _END,
     VERBATIM_POLITE + r"(?P<kind>timer|alarm)\s+(?:for|at|in)\s+(?P<body>.+?)" + _END,
     VERBATIM_POLITE + r"(?P<label>\d+(?:\.\d+)?[\s-]*(?:seconds?|secs?|minutes?|mins?|hours?|hrs?)\s+)"
     r"(?P<kind>timer)" + _END,
@@ -146,7 +146,10 @@ def fire(memory: Memory, now: datetime) -> List[str]:
         following = when.following(entry["due"], entry["repeat"], now)
         if following is not None:
             keep.append({**entry, "due": following})
-    _save(memory, keep)
+    try:
+        _save(memory, keep)
+    except OSError as exc:  # Said now anyway; the file still has it for the next start.
+        told.append(f"(I could not save that this was told: {exc.strerror or exc}.)")
     memory.set_session(_FIRED_KEY, due[-1])
     return told
 
@@ -216,8 +219,16 @@ def _set(groups: Dict[str, Optional[str]], context: Any) -> str:
         kind, label = "alarm", ""
     else:
         kind, label = (groups.get("kind") or "reminder").lower(), flatten(groups.get("label") or "")
-    text, time = when.split(body, now)
+    text, time = "", ""
+    if kind == "alarm":  # "for 8 tomorrow" is all time, although "for 8" alone may not be.
+        plain = _ANSWER_LEAD.sub("", body)
+        whole = (plain, re.sub(r"\bfor\s+(?=\d)", "at ", plain))
+        time = next((form for form in whole if form and _is_time(form, now)), "")
+    if not time:
+        text, time = when.split(body, now)
     text = _clean(text)
+    if time and kind != "reminder":  # "an alarm called tea for tomorrow"
+        text = re.sub(r"\s+for$", "", text)
     if not time and kind != "reminder":
         # "for 10 minutes" and "for 7" only mean a time after "timer" or "alarm".
         lead = re.match(r"^(?:for|at|in)\s+", body, re.IGNORECASE)
@@ -234,6 +245,8 @@ def _set(groups: Dict[str, Optional[str]], context: Any) -> str:
         words = re.sub(r"-", " ", label)
         if not time and _is_time(words, now):
             time = words
+        elif time and _is_time(words, now) and when.join(words, time, now):
+            time = when.join(words, time, now)  # "a 7am alarm for tomorrow"
         else:
             split_text, split_time = when.split(label, now)
             if split_time and not time:
@@ -270,7 +283,7 @@ def _find(entries: List[Dict[str, Any]], text: str, kind: str = "") -> List[Dict
 
     key = _clean(text).lower().lstrip("#")
     key = re.sub(r"^(?:number|the)\s+", "", key)
-    number = int(key) if key.isdigit() and len(key) < 4 else words_to_number(key)
+    number = int(key) if key.isdecimal() and len(key) < 4 else words_to_number(key)
     if number is not None:
         return [entries[int(number) - 1]] if 1 <= number <= len(entries) else []
     of_kind = [entry for entry in entries if not kind or entry["kind"] == kind]
@@ -312,7 +325,8 @@ def _handle_cancel(groups: Dict[str, Optional[str]], context: Any) -> str:
     shown = chosen or of_kind or entries
     lines = "\n".join(f"{entries.index(entry) + 1}. {describe(entry, now)}" for entry in shown)
     lead = "Which one should I cancel?" if chosen else "I could not find that one. Which should I cancel?"
-    return context.ask(f"{lead}\n{lines}", SKILL, slot="cancel")
+    return context.ask(f"{lead}\n{lines}", SKILL, slot="cancel",
+                       shown={entries.index(entry) + 1: entry for entry in shown})
 
 
 def _snooze(span_text: str, context: Any) -> str:
@@ -341,6 +355,12 @@ def handle(match: "re.Match[str]", context: Any) -> str:
         return _handle_cancel(groups, context)
     if groups.get("snooze"):
         return _snooze(groups.get("span") or "", context)
+    if groups.get("remind") and re.match(r"of\s", groups.get("body") or "", re.IGNORECASE):
+        if not when.split(flatten(groups["body"]), context.now())[1]:
+            # "remind me of the capital of France" is a question for another skill.
+            from jarvis.skills import _continue_after
+
+            return _continue_after(SKILL, match, context)
     return _set(groups, context)
 
 
@@ -352,7 +372,16 @@ def follow_up(text: str, data: Dict[str, Any], context: Any) -> Optional[str]:
     answer = _ANSWER_LEAD.sub("", _POLITE_TAIL.sub("", flatten(text))).strip().rstrip("!?.,")
     if slot == "cancel":
         entries = items(context.memory)
-        chosen = _find(entries, answer)
+        key = re.sub(r"^(?:number\s+|#)", "", answer.lower())
+        number = int(key) if key.isdecimal() and len(key) < 4 else words_to_number(key)
+        if number is None:
+            chosen = _find(entries, answer)
+        elif number in data["shown"]:  # The list may have moved on since the question.
+            chosen = [entry for entry in entries if entry == data["shown"][number]][:1]
+            if not chosen:
+                return "That one has just gone off, so there is nothing to cancel."
+        else:
+            chosen = []
         return _cancel(context.memory, chosen, now) if len(chosen) == 1 else None
     kind, saved, time = data["kind"], data["text"], data["time"]
     if slot == "text":
@@ -368,6 +397,6 @@ def follow_up(text: str, data: Dict[str, Any], context: Any) -> Optional[str]:
             return _settle(kind, saved, time, context, "am")
         if _EVENING.match(key):
             return _settle(kind, saved, time, context, "pm")
-    if not _is_time(answer, now):
+    if not when.answers(answer, now, context.is_request):
         return None
     return _settle(kind, saved, answer, context)

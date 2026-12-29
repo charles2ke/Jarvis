@@ -9,7 +9,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta
-from typing import Optional, Tuple
+from typing import Callable, Optional, Tuple
 
 from jarvis import dates
 from jarvis.nl import flatten, words_to_number
@@ -33,6 +33,10 @@ _REPEAT = re.compile(
     r"|(?:every|each)\s+(?P<part>morning|afternoon|evening|night)"
     r"|(?P<daily>every\s?day|each\s+day|daily)"
     rf"|(?:every|each)\s+(?P<weekday>{_DAY_NAMES}))\b"
+)
+_CANNOT_REPEAT = re.compile(
+    r"\b(?:(?:on|of)\s+)?(?:(?:every|each)\s+(?:\S+\s+)?(?:second|minute|hour|day|week|weekend"
+    r"|fortnight|month|quarter|year)s?|hourly|weekly|monthly|yearly)\b"
 )
 _PART = re.compile(
     r"\b(?:(?:in|on)\s+the\s+|this\s+|at\s+)?(?P<part>morning|afternoon|evening|night)\b"
@@ -58,7 +62,8 @@ _CLOCKS = tuple(
 _STARTS_LIKE_TIME = re.compile(
     r"(?:at|in|on|by|around|before|every|every\s?day|each|daily|weekdays|today|tonight"
     r"|tomorrow|this|next|noon|midday|midnight|half|quarter|the\s+day\s+after|" + _DAY_NAMES
-    + r"|\d{1,2}(?:[:.]\d{2}|\s*(?:am|pm|a\.m|p\.m)))(?![a-z\d])",
+    + r"|\d{1,2}(?:[:.]\d{2}|\s*(?:am|pm|a\.m|p\.m)|(?:st|nd|rd|th)?\s+(?:of\s+)?"
+    + dates.MONTH_PATTERN + r")|" + dates.MONTH_PATTERN + r"\s+\d{1,2})(?![a-z\d])",
     re.IGNORECASE,
 )
 
@@ -177,11 +182,10 @@ def _parse_clock(key: str, now: datetime, meridiem: str) -> Optional[When]:
         repeat = WEEKDAYS if found["weekdays"] else WEEKLY if found["weekday"] else DAILY
         part, weekday = found["part"] or "", found["weekday"] or ""
         key = _cut(key, found)
-    elif re.search(
-        r"\b(?:(?:every|each)\s+(?:\S+\s+)?(?:second|minute|hour|day|week|weekend|fortnight"
-        r"|month|quarter|year)s?|hourly|weekly|monthly|yearly)\b",
-        key,
-    ):
+    elif found := _CANNOT_REPEAT.search(key):
+        rest = _cut(key, found)
+        if rest and _parse_clock(rest, now, meridiem or "am") is None:
+            return None  # A sentence that mentions "every month", not a time.
         raise WhenError(
             "I can only repeat something every day, every weekday or on one day of the "
             "week, such as 'every monday at 9am'."
@@ -207,6 +211,9 @@ def _parse_clock(key: str, now: datetime, meridiem: str) -> Optional[When]:
     key = re.sub(r"\s+", " ", key)
     key = re.sub(r"^(?:on|by|at|for|in|from|this|starting)(?:\s+|$)|\s+(?:at|by|on|for)$", "", key)
     named_day: Optional[dates.NamedDate] = None
+    told = re.match(rf"^({_DAY_NAMES})\s+(?:the\s+)?(?=\d|{dates.MONTH_PATTERN}\b)", key)
+    if told:  # "friday 1 january" says the same day twice.
+        key = key[told.end():]
     if key or weekday:
         try:
             named_day = dates.parse_date(key or weekday, now.date())
@@ -214,6 +221,8 @@ def _parse_clock(key: str, now: datetime, meridiem: str) -> Optional[When]:
             raise WhenError(str(exc)) from None
         if named_day is None:
             return None
+        if told and dates.WEEKDAY_NAMES[named_day.value.weekday()].lower() != told[1]:
+            raise WhenError(f"{dates.format_date(named_day.value)} is not a {told[1].capitalize()}.")
     if clock is None and named_day is None and not part and not repeat:
         return None
 
@@ -250,7 +259,9 @@ def _parse_clock(key: str, now: datetime, meridiem: str) -> Optional[When]:
 def split(text: str, now: datetime) -> Tuple[str, str]:
     """Split "call mum at 5pm" into ``("call mum", "at 5pm")``.
 
-    The time may also come first. Either part is empty when it is missing.
+    The time may also come first, or be in two parts: "tomorrow to call mum at
+    5pm" is ``("to call mum", "tomorrow at 5pm")``. Either part is empty when it
+    is missing.
     """
 
     words = flatten(text).strip().rstrip(" .!?").split(" ")
@@ -263,15 +274,42 @@ def split(text: str, now: datetime) -> Tuple[str, str]:
         except WhenError:
             return True
 
-    for index in range(len(words)):
-        candidate = " ".join(words[index:])
-        if is_time(candidate):
-            return " ".join(words[:index]), candidate
-    for index in range(len(words) - 1, 0, -1):
-        candidate = " ".join(words[:index]).rstrip(",:")
-        if is_time(candidate):
-            return " ".join(words[index:]), candidate
-    return " ".join(words), ""
+    last = next((i for i in range(len(words)) if is_time(" ".join(words[i:]))), len(words))
+    trailing = " ".join(words[last:])
+    first = next(
+        (i for i in range(last - (not trailing), 0, -1) if is_time(" ".join(words[:i]).rstrip(",:"))), 0
+    )
+    leading = " ".join(words[:first]).rstrip(",:")
+    if leading and trailing:
+        both = join(leading, trailing, now)
+        if both:
+            return " ".join(words[first:last]), both
+        # "in 5 minutes to call mum at 5pm": the second time is part of the task.
+        return " ".join(words[first:]), leading
+    return " ".join(words[first:last]), leading or trailing
+
+
+def join(first: str, second: str, now: datetime) -> str:
+    """One time made of two parts, such as "7am" and "tomorrow", or ``""``."""
+
+    for both in (f"{first} {second}", f"{second} {first}"):
+        try:
+            if parse(both, now) is not None:
+                return both
+        except WhenError:
+            return both
+    return ""
+
+
+def answers(text: str, now: datetime, is_request: Callable[[str], bool], meridiem: str = "") -> bool:
+    """Whether ``text`` answers "for when?"; a time that cannot be used does, too."""
+
+    try:
+        return parse(text, now, meridiem) is not None
+    except Ambiguous:
+        return True
+    except WhenError:
+        return not is_request(text)
 
 
 def following(at: datetime, repeat: str, now: datetime) -> Optional[datetime]:

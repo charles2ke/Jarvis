@@ -36,3 +36,4 @@ class Ticker:
 
     def __exit__(self, *_: object) -> None:
         self._stopped.set()
+        self._thread.join(2)  # Let a reminder that has just gone off be shown.

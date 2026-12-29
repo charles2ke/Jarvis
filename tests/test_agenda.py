@@ -66,6 +66,15 @@ class ParsingTests(UtcTestCase):
             agenda.parse("hello")
 
 
+    @unittest.skipUnless(hasattr(time, "tzset"), "needs time.tzset")
+    def test_a_date_at_the_edge_of_the_calendar(self):
+        os.environ["TZ"] = "America/New_York"
+        time.tzset()
+        found, problems = self.days(ics(event("Old", ":00010101T000000Z"), event("B", ":20261229")))
+        self.assertEqual(found, ["12-29 00:00"])
+        self.assertIn("Old", problems[0])
+
+
 class RepeatTests(UtcTestCase):
     def test_rules(self):
         cases = {

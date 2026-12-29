@@ -16,7 +16,7 @@ _END = r"\s*[?!.]*\s*$"
 _HOME = r"(?:my\s+)?(?:home\s+)?(?:location|town|city|home|place)"
 
 PATTERNS = (
-    VERBATIM_POLITE + r"(?:set|save|change|remember)\s+(?:my\s+)(?:home\s+)?(?:location|town|city"
+    VERBATIM_POLITE + r"(?:set|save|change)\s+(?:my\s+)(?:home\s+)?(?:location|town|city"
     r"|home)\s+(?:to|as|is)\s+(?P<set>.+?)" + _END,
     VERBATIM_POLITE + r"(?P<forget>forget|delete|clear|remove)\s+my\s+(?:home\s+)?"
     r"(?:location|town|city|home)" + _END,
@@ -106,8 +106,9 @@ def forecast_days(when: Optional[str], count: Optional[str], today: date) -> Opt
     amount = count or (number[1] if number else "")
     if amount:
         named = {"few": 3, "week": 7}.get(amount.lower())
-        value = named or (int(amount) if amount.isdigit() else words_to_number(amount))
-        return (today, today + timedelta(days=int(value) - 1)) if value and value > 0 else None
+        value = named or (int(amount[:6]) if amount.isdecimal() else words_to_number(amount))
+        value = min(value or 0, 366)
+        return (today, today + timedelta(days=int(value) - 1)) if value > 0 else None
     if "weekend" in text:
         saturday = today + timedelta(days=(5 - today.weekday()) % 7)
         return (today, today) if today.weekday() == 6 else (saturday, saturday + timedelta(days=1))
