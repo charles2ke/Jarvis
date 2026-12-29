@@ -81,7 +81,7 @@ class AddressTests(unittest.TestCase):
             with self.subTest(url=url):
                 self.assertEqual(homeassistant.base_url(environ(url)), url)
         for url in ("http://home.example.com", "http://8.8.8.8", "ftp://home", "", "home:8123",
-                    "******home.example.com", "http://home/?x=1", "http://home:99999"):
+                    "https://user:" + "secret@home.example.com", "http://home/?x=1", "http://home:99999"):
             with self.subTest(url=url), self.assertRaises(HomeAssistantError) as caught:
                 homeassistant.base_url(environ(url))
             self.assertNotIn("secret", str(caught.exception))
