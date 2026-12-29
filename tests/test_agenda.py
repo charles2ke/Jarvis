@@ -1,0 +1,167 @@
+import os
+import tempfile
+import time
+import unittest
+from datetime import datetime, timedelta
+from pathlib import Path
+from unittest import mock
+
+from jarvis import agenda
+from jarvis.assistant import Assistant
+from jarvis.memory import Memory
+
+NOW = datetime(2026, 12, 29, 9, 0)  # a Tuesday
+
+
+def ics(*events):
+    body = "".join(f"BEGIN:VEVENT\r\n{event}\r\nEND:VEVENT\r\n" for event in events)
+    return f"BEGIN:VCALENDAR\r\nVERSION:2.0\r\n{body}END:VCALENDAR\r\n"
+
+
+def event(title, start, *lines):
+    return "\r\n".join([f"SUMMARY:{title}", f"DTSTART{start}", *lines])
+
+
+class UtcTestCase(unittest.TestCase):
+    """Times with a zone are shown on this computer's clock, so fix that clock."""
+
+    def setUp(self):
+        patched = mock.patch.dict(os.environ, {"TZ": "UTC"})
+        patched.start()
+        os.environ.pop("JARVIS_CALENDAR", None)
+        if hasattr(time, "tzset"):
+            time.tzset()
+            self.addCleanup(time.tzset)
+        self.addCleanup(patched.stop)
+
+    def days(self, text, start=datetime(2026, 12, 1), days=62):
+        events, problems = agenda.between(agenda.parse(text), start, start + timedelta(days=days))
+        return [f"{item.start:%m-%d %H:%M}" for item in events], problems
+
+
+class ParsingTests(UtcTestCase):
+    def test_folded_and_escaped_text(self):
+        calendar = agenda.parse(
+            ics(event("Lunch\\, with\r\n  Ann", ":20261229T120000", "LOCATION:Room\\; 2",
+                      "BEGIN:VALARM\r\nSUMMARY:Alarm\r\nEND:VALARM"))
+        )
+        self.assertEqual(calendar.entries[0].event.title, "Lunch, with Ann")
+        self.assertEqual(calendar.entries[0].event.place, "Room; 2")
+
+    def test_time_zones(self):
+        text = ics(
+            event("A", ";TZID=America/New_York:20261229T090000"),
+            event("B", ":20261229T090000Z"),
+            event("C", ";TZID=Nowhere/Land:20261229T100000"),
+        )
+        found, problems = self.days(text)
+        self.assertEqual(found, ["12-29 09:00", "12-29 10:00", "12-29 14:00"])
+        self.assertIn("Nowhere/Land", problems[0])
+
+    def test_damaged_events_are_counted(self):
+        found, problems = self.days(ics(event("A", ":soon"), event("B", ":20261229")))
+        self.assertEqual(found, ["12-29 00:00"])
+        self.assertIn("1 event could not be read", problems[0])
+        with self.assertRaises(agenda.CalendarError):
+            agenda.parse("hello")
+
+
+class RepeatTests(UtcTestCase):
+    def test_rules(self):
+        cases = {
+            "FREQ=DAILY;COUNT=3": ["12-01", "12-02", "12-03"],
+            "FREQ=DAILY;INTERVAL=2;UNTIL=20261205T235959Z": ["12-01", "12-03", "12-05"],
+            "FREQ=WEEKLY;BYDAY=TU,TH;COUNT=4": ["12-01", "12-03", "12-08", "12-10"],
+            "FREQ=WEEKLY;INTERVAL=2;COUNT=3": ["12-01", "12-15", "12-29"],
+            "FREQ=MONTHLY;BYDAY=2TU;COUNT=2": ["12-08", "01-12"],
+            "FREQ=MONTHLY;BYMONTHDAY=-1;COUNT=2": ["12-31", "01-31"],
+            "FREQ=MONTHLY;BYDAY=-1FR;COUNT=1": ["12-25"],
+            "FREQ=YEARLY": ["12-01"],
+        }
+        for rule, expected in cases.items():
+            with self.subTest(rule=rule):
+                found, problems = self.days(ics(event("A", ":20261201T100000", f"RRULE:{rule}")))
+                self.assertEqual(found, [f"{day} 10:00" for day in expected])
+                self.assertEqual(problems, [])
+
+    def test_an_old_yearly_event_skips_short_years(self):
+        found, _ = self.days(
+            ics(event("Leap", ";VALUE=DATE:20200229", "RRULE:FREQ=YEARLY")),
+            datetime(2027, 1, 1), 500,
+        )
+        self.assertEqual(found, ["02-29 00:00"])  # 2028; 2027 has no 29 February
+
+    def test_the_local_hour_is_kept_when_the_clocks_change(self):
+        text = ics(event("A", ";TZID=Europe/Paris:20261024T100000", "RRULE:FREQ=DAILY;COUNT=2"))
+        self.assertEqual(self.days(text, datetime(2026, 10, 1))[0], ["10-24 08:00", "10-25 09:00"])
+
+    def test_exceptions_moves_and_cancellations(self):
+        text = ics(
+            event("A", ":20261201T100000", "UID:1", "RRULE:FREQ=DAILY;COUNT=4", "EXDATE:20261202T100000"),
+            event("A moved", ":20261203T150000", "UID:1", "RECURRENCE-ID:20261203T100000"),
+            event("A", ":20261204T100000", "UID:1", "RECURRENCE-ID:20261204T100000", "STATUS:CANCELLED"),
+        )
+        self.assertEqual(self.days(text)[0], ["12-01 10:00", "12-03 15:00"])
+
+    def test_an_unsupported_rule_is_reported(self):
+        for rule in ("FREQ=MONTHLY;BYSETPOS=1;BYDAY=MO", "FREQ=HOURLY", "FREQ=DAILY;INTERVAL=x"):
+            with self.subTest(rule=rule):
+                found, problems = self.days(ics(event("A", ":20261201T100000", f"RRULE:{rule}")))
+                self.assertEqual(found, ["12-01 10:00"])
+                self.assertIn("cannot work out", problems[0])
+
+
+class CalendarSkillTests(UtcTestCase):
+    def setUp(self):
+        super().setUp()
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.path = Path(folder.name) / "my.ics"
+        self.path.write_text(
+            ics(
+                event("Stand-up", ":20261229T093000", "DURATION:PT30M", "LOCATION:Room 2"),
+                event("Holiday", ";VALUE=DATE:20261230", "DTEND;VALUE=DATE:20270102"),
+                event("Dentist", ":20270105T140000", "DTEND:20270105T150000"),
+            ),
+            encoding="utf-8",
+        )
+        self.memory = Memory(None)
+        self.jarvis = Assistant(memory=self.memory, now=lambda: NOW, web_search="off")
+
+    def test_asks_for_the_file_and_then_answers(self):
+        self.assertIn("Which calendar file", self.jarvis.respond("what's on today?"))
+        reply = self.jarvis.respond(str(self.path))
+        self.assertIn("- 09:30–10:00 Stand-up (Room 2)", reply)
+        self.assertEqual(self.memory.get("calendar_file"), str(self.path))
+
+    def test_questions(self):
+        os.environ["JARVIS_CALENDAR"] = str(self.path)
+        self.jarvis.respond("remind me to eat at 6pm")
+        cases = {
+            "what's on today?": "18:00 Reminder: eat",
+            "what's on my calendar tomorrow?": "- All day: Holiday",
+            "what's on on friday?": "Holiday",
+            "do I have any meetings next week?": "14:00–15:00 Dentist",
+            "what is my next meeting?": "Next is Stand-up (Room 2), today at 09:30.",
+            "am I free on 3 January 2027?": "You look free",
+        }
+        for text, expected in cases.items():
+            with self.subTest(text=text):
+                self.assertIn(expected, self.jarvis.respond(text))
+        self.assertIsNone(self.memory.get("calendar_file"))
+
+    def test_the_file_is_only_read(self):
+        before = self.path.read_bytes()
+        self.jarvis.respond(f"use the calendar {self.path}")
+        self.jarvis.respond("what's on this week?")
+        self.jarvis.respond("forget my calendar")
+        self.assertEqual(self.path.read_bytes(), before)
+        self.assertIsNone(self.memory.get("calendar_file"))
+
+    def test_a_missing_file(self):
+        self.assertIn("no calendar file", self.jarvis.respond("use the calendar /no/such.ics"))
+        self.assertIsNone(self.memory.get("calendar_file"))
+
+
+if __name__ == "__main__":
+    unittest.main()

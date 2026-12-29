@@ -2,16 +2,18 @@
 
 from __future__ import annotations
 
+import threading
 from datetime import datetime
 from typing import Callable, List, Optional
 
-from jarvis import companion, websearch
+from jarvis import briefing, companion, dialogue, notifications, reminders, websearch
 from jarvis.memory import Memory
 from jarvis.nl import normalize
 from jarvis.skills import (
     FALLBACK_RESPONSE,
     SkillContext,
     SkillRegistry,
+    _never_search,
     answer_unknown,
     build_default_registry,
 )
@@ -21,6 +23,9 @@ from jarvis.skills import (
 _TRAILING_WAKE_CONVERSATION_SKILLS = frozenset(
     {"about-jarvis", "date", "greeting", "joke", "time"}
 )
+
+# Skills about the conversation itself: "why" explains the message before them.
+_META_SKILLS = frozenset({"why", "correct-route", "never-mind", "listen"})
 
 
 class Assistant:
@@ -56,7 +61,12 @@ class Assistant:
             history=self.history,
             web_search=web_search,
             notify=notify,
+            dispatch=self._route,
         )
+        # Reminders are checked from a background thread while a session waits.
+        self._lock = threading.RLock()
+        self._private = False
+        self._notifications_failed = False
 
     @property
     def name(self) -> str:
@@ -85,15 +95,100 @@ class Assistant:
         if not text:
             return "I am listening."
         text = companion.strip_wake_name(text, self.memory)
-        self._context.text = text
-        resolved = self._resolve(text)
-        if resolved is None:
-            reply = answer_unknown(text, self._context) or FALLBACK_RESPONSE
-        else:
-            skill, match = resolved
-            reply = skill.handler(match, self._context)
-        self.history.append((text, reply))
+        with self._lock:
+            self._private = False
+            reply = self._follow_up(text)
+            if self._private:
+                self._context.private_turns.add(len(self.history))
+            # A re-routed message is remembered as the message that was answered.
+            self.history.append((self._context.text, reply))
         return reply
+
+    def _follow_up(self, text: str) -> str:
+        """Answer ``text``, as the reply to an open question when there is one."""
+
+        context = self._context
+        context.text = text
+        pending = dialogue.take(self.memory, context.now())
+        if pending is None or _never_search(context, text):
+            return self._route(text)
+        if dialogue.is_cancel(text):
+            return "Okay, never mind."
+        skill = self.registry.get(pending.skill)
+        if skill is not None and skill.follow_up is not None:
+            reply = skill.follow_up(text, pending.data, context)
+            if reply is not None:
+                self._private = True
+                self.memory.set_session(
+                    dialogue.LAST_ROUTE_KEY,
+                    dialogue.Route(text, skill.name, pending.question, follow_up=True),
+                )
+                return reply
+        reply = self._route(text)
+        if self.memory.get_session(dialogue.PENDING_KEY) is not None:
+            return reply  # A newer question took the place of the old one.
+        return (
+            f"{reply}\n(I took that as a new request and dropped my question: "
+            f"{pending.question.splitlines()[0]})"
+        )
+
+    def _route(self, text: str, skill_name: str = "") -> str:
+        """Answer ``text`` with the skill it matches, or with ``skill_name``."""
+
+        context = self._context
+        context.text = text
+        context.answered_by = None
+        if skill_name:
+            skill = self.registry.get(skill_name)
+            match = skill and (skill.match(text) or skill.match(normalize(text)))
+            resolved = (skill, match) if match else None
+        else:
+            resolved = self._resolve(text)
+        if resolved is None:
+            self.memory.set_session(dialogue.LAST_ROUTE_KEY, dialogue.Route(text, None))
+            return answer_unknown(text, context) or FALLBACK_RESPONSE
+        skill, match = resolved
+        self._private = skill.private
+        if skill.name in _META_SKILLS:
+            return skill.handler(match, context)
+        reply = skill.handler(match, context)
+        answered = skill.name if context.answered_by is None else context.answered_by or None
+        self.memory.set_session(
+            dialogue.LAST_ROUTE_KEY, dialogue.Route(text, answered, match.group(0).strip())
+        )
+        return reply
+
+    def due_notices(self) -> List[str]:
+        """Return the reminders and the briefing that are due, and notify about them.
+
+        Safe to call from another thread; returns nothing while a reply is being
+        prepared, so call it again later.
+        """
+
+        context = self._context
+        if not self._lock.acquire(blocking=False):
+            return []
+        try:
+            now = context.now()
+            notices = reminders.fire(self.memory, now)
+            brief = briefing.claim(self.memory, now)
+        finally:
+            self._lock.release()
+        if brief is not None:  # Reads the weather, so the lock is not held.
+            text = briefing.compose(
+                self.memory, now, web=context.web_search != "off", only_if_needed=brief
+            )
+            if text:
+                notices.append(text)
+        for notice in list(notices):
+            title, _, body = notice.partition(": ")
+            try:
+                notifications.send(f"{self.name}: {title}" if body else self.name, body or title)
+            except notifications.NotificationError as exc:
+                if not self._notifications_failed:
+                    notices.append(f"(I could not show a desktop notification: {exc}.)")
+                self._notifications_failed = True
+        return notices
 
     def _resolve(self, text: str):
         """Resolve ``text``, falling back to its normalized form.

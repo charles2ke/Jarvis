@@ -15,7 +15,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 from datetime import datetime, timedelta
-from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
+from typing import Any, Dict, Iterable, List, Optional, Sequence, Set, Tuple
 
 DEFAULT_NAME = "Jarvis"
 
@@ -24,6 +24,9 @@ AVATAR_KEY = "avatar"
 PERSONALITY_KEY = "personality"
 PROACTIVITY_KEY = "proactivity"
 GROCERY_KEY = "grocery_list"
+GROCERY_TICKED_KEY = "grocery_ticked"
+#: Session key: the list shown last, which "tick off 2" refers to.
+LAST_LIST_KEY = "last_checklist"
 MEALS_KEY = "meal_log"
 DIETS_KEY = "dietary_restrictions"
 #: The last dinner-party menu, kept for this session only.
@@ -715,9 +718,27 @@ def grocery_list(memory) -> List[str]:
     return [item for item in items if isinstance(item, str)]
 
 
+def ticked_groceries(memory) -> Set[str]:
+    """The items on the grocery list that are ticked off (see jarvis.checklists)."""
+
+    ticked = memory.get(GROCERY_TICKED_KEY)
+    return set(grocery_list(memory)) & {
+        item for item in (ticked if isinstance(ticked, list) else []) if isinstance(item, str)
+    }
+
+
 def add_groceries(memory, items: Iterable[str]) -> Tuple[List[str], List[str], List[str]]:
     current = grocery_list(memory)
     seen = {item.lower() for item in current}
+    items = list(items)
+    ticked = ticked_groceries(memory)
+    needed = {item.lower() for item in items}
+    again = {item for item in ticked if item.lower() in needed}
+    if again:  # Adding something that was ticked off means it is needed again.
+        seen -= {item.lower() for item in again}
+        current = [item for item in current if item not in again]
+    if memory.get(GROCERY_TICKED_KEY):
+        memory.set(GROCERY_TICKED_KEY, sorted(ticked - again))
     added, skipped, full = [], [], []
     for item in items:
         if item.lower() in seen:
@@ -734,11 +755,14 @@ def add_groceries(memory, items: Iterable[str]) -> Tuple[List[str], List[str], L
     return added, skipped, full
 
 
-def _show_groceries(memory) -> str:
+def show_groceries(memory) -> str:
+    memory.set_session(LAST_LIST_KEY, "shopping")
     items = grocery_list(memory)
     if not items:
         return "Your grocery list is empty. Add to it with 'add eggs and milk to my grocery list'."
-    lines = "\n".join(f"{index}. {item}" for index, item in enumerate(items, 1))
+    ticked = ticked_groceries(memory)
+    marks = {item: f"[{'x' if item in ticked else ' '}] " if ticked else "" for item in items}
+    lines = "\n".join(f"{index}. {marks[item]}{item}" for index, item in enumerate(items, 1))
     return f"Your grocery list ({len(items)} item{'s' if len(items) != 1 else ''}):\n{lines}"
 
 
@@ -755,6 +779,11 @@ def _added_reply(added: List[str], skipped: List[str], full: List[str], memory, 
     return " ".join(parts)
 
 
+def add_to_groceries(memory, text: str) -> str:
+    added, skipped, full = add_groceries(memory, _items_from(text))
+    return _added_reply(added, skipped, full, memory)
+
+
 def handle_groceries(match, context) -> str:
     memory = context.memory
     groups = match.groupdict()
@@ -762,6 +791,8 @@ def handle_groceries(match, context) -> str:
         if not grocery_list(memory):
             return "Your grocery list is already empty."
         memory.clear(GROCERY_KEY)
+        if memory.get(GROCERY_TICKED_KEY) is not None:
+            memory.clear(GROCERY_TICKED_KEY)
         return "Done. Your grocery list is empty."
     if groups.get("menu"):
         menu = memory.get_session(MENU_SESSION_KEY)
@@ -791,9 +822,8 @@ def handle_groceries(match, context) -> str:
         memory.set(GROCERY_KEY, kept)
         return f"Removed {', '.join(removed)}. {len(kept)} item{'s' if len(kept) != 1 else ''} left."
     if groups.get("items"):
-        added, skipped, full = add_groceries(memory, _items_from(groups["items"]))
-        return _added_reply(added, skipped, full, memory)
-    return _show_groceries(memory)
+        return add_to_groceries(memory, groups["items"])
+    return show_groceries(memory)
 
 
 # Meal log ----------------------------------------------------------------------------
@@ -1054,7 +1084,8 @@ def suggestions(memory, now: datetime) -> List[str]:
     """Ideas based on what Jarvis remembers, most useful first."""
 
     ideas = []
-    groceries = grocery_list(memory)
+    ticked = ticked_groceries(memory)
+    groceries = [item for item in grocery_list(memory) if item not in ticked]
     if groceries:
         preview = ", ".join(groceries[:3]) + (", ..." if len(groceries) > 3 else "")
         ideas.append(

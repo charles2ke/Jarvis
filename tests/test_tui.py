@@ -810,6 +810,11 @@ class TerminalTests(unittest.TestCase):
                     )
                 self.output += chunk
 
+    def test_a_timer_goes_off_without_a_key_press(self):
+        self.wait_for("anything")
+        os.write(self.master, b"set a kettle timer for 2 seconds\r")
+        self.wait_for("Timer:")
+
     def test_asks_and_leaves_in_a_real_terminal(self):
         self.wait_for("anything")
         os.write(self.master, b"calculate 6 * 7\r")

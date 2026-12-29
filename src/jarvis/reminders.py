@@ -1,0 +1,373 @@
+"""Timers, alarms and reminders, kept in the memory file and told when they are due.
+
+Jarvis has no background service: :func:`fire` is called while a session is
+open (see :mod:`jarvis.ticker`) or by ``jarvis --check-reminders``. Anything
+missed in between is told the next time, with the time it was due.
+"""
+
+from __future__ import annotations
+
+import re
+from datetime import datetime, timedelta
+from typing import Any, Dict, List, Optional
+
+from jarvis import when
+from jarvis.memory import Memory
+from jarvis.nl import VERBATIM_POLITE, flatten, words_to_number
+
+SKILL = "reminders"
+KEY = "reminders"
+KINDS = ("timer", "alarm", "reminder")
+MAX_ITEMS = 100
+MAX_TEXT = 200
+SNOOZE = timedelta(minutes=10)
+_FIRED_KEY = "last_reminder"
+_LATE = timedelta(seconds=90)
+
+_END = r"\s*[?!.]*\s*$"
+_KIND = r"(?P<kind>timer|alarm|reminder)"
+_KINDS = r"(?P<kinds>timers?|alarms?|reminders?)"
+
+PATTERNS = (
+    # Listing.
+    r"^\s*(?:(?:show|list|check|read)\s+(?:me\s+)?|what(?:'s|\s+is|\s+are)\s+)?(?:all\s+)?"
+    r"(?:(?:of\s+)?my\s+|any\s+|the\s+)?(?:upcoming\s+|active\s+|current\s+)?"
+    r"(?P<list>timers|alarms|reminders)" + _END,
+    r"^\s*(?:what|which|do\s+i\s+have\s+any|how\s+many)\s+(?P<list>timers|alarms|reminders)"
+    r"(?:\s+(?:do\s+i\s+have|are\s+(?:set|running|there)))?(?:\s+(?:set|running|left))?" + _END,
+    r"^\s*(?:how\s+(?:long|much\s+time)\s+(?:is\s+)?(?:left|remaining)|time\s+left)"
+    r"(?:\s+(?:on|for|in)\s+(?:my|the)\s+(?:\S+\s+)?(?P<list>timers?|alarms?))" + _END,
+    # Cancelling and snoozing.
+    VERBATIM_POLITE + r"(?:cancel|delete|remove|clear|stop|turn\s+off|dismiss)\s+(?P<all>all\s+)?"
+    r"(?:of\s+)?(?:my\s+|the\s+)?(?P<before>(?:\S+\s+){0,4}?)" + _KINDS
+    + r"(?:\s+(?P<cancel>.+?))?" + _END,
+    VERBATIM_POLITE + r"(?P<snooze>snooze)(?:\s+(?:it|that|the\s+(?:alarm|reminder|timer)))?"
+    r"(?:\s+(?:for\s+)?(?P<span>.+?))?" + _END,
+    # Setting. Text is matched as typed, so numbers in it are kept.
+    VERBATIM_POLITE + r"(?:set|start|create|make|add|give\s+me)\s+(?:me\s+)?(?:up\s+)?"
+    r"(?:an?\s+|another\s+|my\s+|the\s+)?(?:new\s+)?(?P<label>(?:[^\s.?!]+\s+){0,5}?)" + _KIND
+    + r"(?:(?=\s|[:,])[\s:,]*(?P<body>(?s:.+?)))?" + _END,
+    VERBATIM_POLITE + r"(?P<kind>timer|alarm)\s+(?:for|at|in)\s+(?P<body>.+?)" + _END,
+    VERBATIM_POLITE + r"(?P<label>\d+(?:\.\d+)?[\s-]*(?:seconds?|secs?|minutes?|mins?|hours?|hrs?)\s+)"
+    r"(?P<kind>timer)" + _END,
+    VERBATIM_POLITE + r"(?P<wake>wake\s+me(?:\s+up)?)(?:\s+(?P<body>.+?))?" + _END,
+    VERBATIM_POLITE + r"(?P<remind>remind\s+me|don'?t\s+let\s+me\s+forget)"
+    r"(?!\s+(?:who|what|when|where|why|which|whose|how|if|whether)\b)"
+    r"(?:[\s,:]+(?P<body>(?s:.+?)))?" + _END,
+)
+
+_MORNING = re.compile(r"^(?:in\s+the\s+|this\s+)?(?:morning|am|a\.m\.?)$")
+_EVENING = re.compile(r"^(?:in\s+the\s+|at\s+|this\s+)?(?:evening|afternoon|night|pm|p\.m\.?)$")
+_ANSWER_LEAD = re.compile(
+    r"^(?:(?:make\s+it|set\s+it|let'?s\s+say|say|for|um+|er+)[\s,]+)+", re.IGNORECASE
+)
+_POLITE_TAIL = re.compile(r"[\s,]+(?:please|thanks|thank\s+you)\s*$", re.IGNORECASE)
+_TEXT_LEAD = re.compile(r"^(?:(?:to|about|that|of|for|called|named|saying)\b|[:,])[\s:,]*", re.I)
+
+
+def items(memory: Memory) -> List[Dict[str, Any]]:
+    """The saved entries, soonest first; damaged ones are skipped."""
+
+    saved = memory.get(KEY)
+    found = []
+    for entry in saved if isinstance(saved, list) else []:
+        try:
+            due = datetime.fromisoformat(entry["due"]).replace(tzinfo=None)
+            if entry["kind"] in KINDS:
+                found.append(
+                    {
+                        "kind": entry["kind"],
+                        "text": str(entry.get("text") or ""),
+                        "due": due,
+                        "repeat": str(entry.get("repeat") or ""),
+                    }
+                )
+        except (KeyError, TypeError, ValueError, AttributeError):
+            continue
+    return sorted(found, key=lambda entry: entry["due"])
+
+
+def _save(memory: Memory, entries: List[Dict[str, Any]]) -> None:
+    if entries:
+        memory.set(KEY, [{**entry, "due": entry["due"].isoformat()} for entry in entries])
+    else:
+        memory.clear(KEY)
+
+
+def _title(entry: Dict[str, Any]) -> str:
+    text = entry["text"]
+    return f"{entry['kind'].capitalize()}{': ' + text if text else ''}"
+
+
+def describe(entry: Dict[str, Any], now: datetime) -> str:
+    """One line for a list: what it is and when it is due."""
+
+    if entry["kind"] == "timer":
+        return f"{_title(entry)} — {when.describe_span(entry['due'] - when.local(now))} left"
+    due = when.describe(entry["due"], now)
+    if entry["repeat"]:
+        return f"{_title(entry)} — {when.describe_repeat(entry['due'], entry['repeat'])} (next {due})"
+    return f"{_title(entry)} — {due}"
+
+
+def on_day(memory: Memory, now: datetime, day: Any) -> List[str]:
+    """The reminders and alarms due on ``day``, for the agenda and the briefing."""
+
+    found = []
+    for entry in items(memory):
+        due = entry["due"]
+        if due.date() < day and entry["repeat"]:
+            midnight = datetime.combine(day, datetime.min.time()) - timedelta(seconds=1)
+            due = when.following(due, entry["repeat"], midnight) or due
+        if due.date() == day and entry["kind"] != "timer":
+            found.append(f"{due:%H:%M} {_title(entry)}")
+    return sorted(found)
+
+
+def fire(memory: Memory, now: datetime) -> List[str]:
+    """Return what is due, and remove it or move it on to its next repeat."""
+
+    entries = items(memory)
+    now = when.local(now)
+    due = [entry for entry in entries if entry["due"] <= now]
+    if not due:
+        return []
+    keep = [entry for entry in entries if entry["due"] > now]
+    told = []
+    for entry in due:
+        text = {
+            "timer": "Timer: " + (entry["text"] or "time is up") + ".",
+            "alarm": "Alarm: " + (entry["text"] or f"it is {entry['due']:%H:%M}") + ".",
+            "reminder": f"Reminder: {entry['text']}.",
+        }[entry["kind"]].replace("..", ".")
+        if now - entry["due"] > _LATE:
+            text += f" (It was due {when.describe(entry['due'], now)}.)"
+        told.append(text)
+        following = when.following(entry["due"], entry["repeat"], now)
+        if following is not None:
+            keep.append({**entry, "due": following})
+    _save(memory, keep)
+    memory.set_session(_FIRED_KEY, due[-1])
+    return told
+
+
+def _keeping(memory: Memory) -> str:
+    if memory.path is None:
+        return "This session saves nothing, so it is gone when you leave."
+    return "I can only tell you while I am running; if I am closed, I tell you when I next start."
+
+
+def _add(memory: Memory, kind: str, text: str, moment: when.When, now: datetime) -> str:
+    entries = items(memory)
+    if len(entries) >= MAX_ITEMS:
+        return f"You already have {MAX_ITEMS} reminders. Cancel some first with 'cancel all reminders'."
+    entry = {"kind": kind, "text": text[:MAX_TEXT], "due": moment.at, "repeat": moment.repeat}
+    _save(memory, [*entries, entry])
+    if moment.repeat:
+        due = (
+            f"{when.describe_repeat(moment.at, moment.repeat)}, "
+            f"starting {when.describe(moment.at, now)}"
+        )
+    else:
+        due = when.describe(moment.at, now)
+    if kind == "timer":
+        span = when.describe_span(moment.at - when.local(now))
+        name = f" '{entry['text']}'" if text else ""
+        return f"Timer{name} set for {span}, until {moment.at:%H:%M:%S}. {_keeping(memory)}"
+    if kind == "alarm":
+        return f"Alarm{' ' + repr(entry['text']) if text else ''} set for {due}. {_keeping(memory)}"
+    return f"I will remind you {due}: {entry['text']}. {_keeping(memory)}"
+
+
+def _settle(kind: str, text: str, time: str, context: Any, meridiem: str = "") -> str:
+    """Save the reminder, or ask for the one thing that is still missing."""
+
+    now = context.now()
+
+    def ask(question: str, slot: str) -> str:
+        return context.ask(question, SKILL, slot=slot, kind=kind, text=text, time=time)
+
+    if kind == "reminder" and not text:
+        return ask("What should I remind you about?", "text")
+    if not time:
+        return ask("For how long?" if kind == "timer" else "For when?", "time")
+    try:
+        moment = when.parse(time, now, meridiem)
+    except when.Ambiguous as exc:
+        return ask(str(exc), "meridiem")
+    except when.WhenError as exc:
+        return ask(f"{exc} When should it be?", "time")
+    if moment is None:
+        return ask(f"I could not read '{time[:60]}' as a time. When should it be?", "time")
+    return _add(context.memory, kind, text, moment, now)
+
+
+def _clean(text: str) -> str:
+    text = _TEXT_LEAD.sub("", _POLITE_TAIL.sub("", flatten(text)).strip())
+    return text.strip().strip("\"'“”").rstrip(" ,;:.!")
+
+
+def _set(groups: Dict[str, Optional[str]], context: Any) -> str:
+    now = context.now()
+    body = _POLITE_TAIL.sub("", flatten(groups.get("body") or ""))
+    if groups.get("remind"):
+        kind, label = "reminder", ""
+    elif groups.get("wake"):
+        kind, label = "alarm", ""
+    else:
+        kind, label = (groups.get("kind") or "reminder").lower(), flatten(groups.get("label") or "")
+    text, time = when.split(body, now)
+    text = _clean(text)
+    if not time and kind != "reminder":
+        # "for 10 minutes" and "for 7" only mean a time after "timer" or "alarm".
+        lead = re.match(r"^(?:for|at|in)\s+", body, re.IGNORECASE)
+        named = re.match(
+            r"^(?:for\s+)?(?P<time>.+?)\s+(?:called|named|for|to)\s+(?P<name>.+)$", body, re.I
+        ) or re.match(r"^(?:called|named|for)\s+(?P<name>.+?)\s+for\s+(?P<time>.+)$", body, re.I)
+        if named and _is_time(named["time"], now):
+            time, text = named["time"], _clean(named["name"])
+        elif body and _is_time(_ANSWER_LEAD.sub("", body), now):
+            time, text = _ANSWER_LEAD.sub("", body), ""
+        elif lead and kind == "alarm":
+            time, text = body[lead.end():], ""
+    if label:
+        words = re.sub(r"-", " ", label)
+        if not time and _is_time(words, now):
+            time = words
+        else:
+            split_text, split_time = when.split(label, now)
+            if split_time and not time:
+                time, label = split_time, split_text
+            text = text or _clean(label)
+    return _settle(kind, text, time, context)
+
+
+def _is_time(text: str, now: datetime) -> bool:
+    try:
+        return when.parse(text, now) is not None
+    except when.WhenError:
+        return True
+
+
+def _list(memory: Memory, now: datetime, wanted: str = "reminders") -> str:
+    entries = items(memory)
+    if not entries:
+        return (
+            "You have no timers, alarms or reminders. Try 'remind me to stretch in 20 minutes'."
+        )
+    kind = wanted.lower().rstrip("s")
+    numbered = list(enumerate(entries, 1))
+    if kind in ("timer", "alarm"):
+        numbered = [(index, entry) for index, entry in numbered if entry["kind"] == kind]
+        if not numbered:
+            return f"You have no {kind}s set."
+    lines = [f"{index}. {describe(entry, now)}" for index, entry in numbered]
+    return "Here is what is set:\n" + "\n".join(lines)
+
+
+def _find(entries: List[Dict[str, Any]], text: str, kind: str = "") -> List[Dict[str, Any]]:
+    """The entries that ``text`` names by number or words."""
+
+    key = _clean(text).lower().lstrip("#")
+    key = re.sub(r"^(?:number|the)\s+", "", key)
+    number = int(key) if key.isdigit() and len(key) < 4 else words_to_number(key)
+    if number is not None:
+        return [entries[int(number) - 1]] if 1 <= number <= len(entries) else []
+    of_kind = [entry for entry in entries if not kind or entry["kind"] == kind]
+    exact = [entry for entry in of_kind if entry["text"].lower() == key]
+    if exact or not key:
+        return exact
+    words = set(re.findall(r"\w+", key)) - {"the", "a", "an", "my", "one", "at"}
+    return [
+        entry
+        for entry in of_kind
+        if words
+        and words
+        <= set(re.findall(r"\w+", f"{entry['text']} {entry['kind']} {entry['due']:%H:%M %H}".lower()))
+        | {f"{entry['due'].hour % 12 or 12}{'am' if entry['due'].hour < 12 else 'pm'}"}
+    ]
+
+
+def _cancel(memory: Memory, chosen: List[Dict[str, Any]], now: datetime) -> str:
+    _save(memory, [entry for entry in items(memory) if entry not in chosen])
+    if len(chosen) == 1:
+        return f"Cancelled: {describe(chosen[0], now)}."
+    return f"Cancelled {len(chosen)} of them."
+
+
+def _handle_cancel(groups: Dict[str, Optional[str]], context: Any) -> str:
+    memory, now = context.memory, context.now()
+    kinds = (groups["kinds"] or "").lower()
+    kind = kinds.rstrip("s")
+    entries = items(memory)
+    of_kind = [entry for entry in entries if entry["kind"] == kind]
+    label = f"{groups.get('before') or ''} {groups.get('cancel') or ''}".strip()
+    if not entries or (not of_kind and not label):
+        return f"You have no {kind}s set."
+    if groups.get("all") or (kinds.endswith("s") and not label):
+        return _cancel(memory, of_kind, now) if of_kind else f"You have no {kind}s set."
+    chosen = _find(entries, label, kind) if label else of_kind
+    if len(chosen) == 1:
+        return _cancel(memory, chosen, now)
+    shown = chosen or of_kind or entries
+    lines = "\n".join(f"{entries.index(entry) + 1}. {describe(entry, now)}" for entry in shown)
+    lead = "Which one should I cancel?" if chosen else "I could not find that one. Which should I cancel?"
+    return context.ask(f"{lead}\n{lines}", SKILL, slot="cancel")
+
+
+def _snooze(span_text: str, context: Any) -> str:
+    memory, now = context.memory, context.now()
+    last = memory.get_session(_FIRED_KEY)
+    if not isinstance(last, dict):
+        return "Nothing has gone off in this session, so there is nothing to snooze."
+    moment = when.When(when.local(now) + SNOOZE)
+    if span_text:
+        try:
+            moment = when.parse(_POLITE_TAIL.sub("", span_text), now)
+        except when.WhenError as exc:
+            return str(exc)
+        if moment is None:
+            return "I could not read that as a time. Try 'snooze for 5 minutes'."
+    memory.clear_session(_FIRED_KEY)
+    text = last["text"] or last["kind"]
+    return _add(memory, "reminder", text, when.When(moment.at), now)
+
+
+def handle(match: "re.Match[str]", context: Any) -> str:
+    groups = match.groupdict()
+    if groups.get("list"):
+        return _list(context.memory, context.now(), groups["list"])
+    if groups.get("kinds"):
+        return _handle_cancel(groups, context)
+    if groups.get("snooze"):
+        return _snooze(groups.get("span") or "", context)
+    return _set(groups, context)
+
+
+def follow_up(text: str, data: Dict[str, Any], context: Any) -> Optional[str]:
+    """Take the time, the text or the choice Jarvis asked for."""
+
+    now = context.now()
+    slot = data["slot"]
+    answer = _ANSWER_LEAD.sub("", _POLITE_TAIL.sub("", flatten(text))).strip().rstrip("!?.,")
+    if slot == "cancel":
+        entries = items(context.memory)
+        chosen = _find(entries, answer)
+        return _cancel(context.memory, chosen, now) if len(chosen) == 1 else None
+    kind, saved, time = data["kind"], data["text"], data["time"]
+    if slot == "text":
+        if not re.match(r"^\s*to\s", text, re.IGNORECASE) and context.is_request(text):
+            return None
+        if time:
+            return _settle(kind, _clean(answer), time, context)
+        task, time = when.split(answer, now)
+        return _settle(kind, _clean(task), time, context)
+    if slot == "meridiem":
+        key = answer.lower()
+        if _MORNING.match(key):
+            return _settle(kind, saved, time, context, "am")
+        if _EVENING.match(key):
+            return _settle(kind, saved, time, context, "pm")
+    if not _is_time(answer, now):
+        return None
+    return _settle(kind, saved, answer, context)

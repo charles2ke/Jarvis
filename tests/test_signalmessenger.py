@@ -151,8 +151,8 @@ class SignalSkillTests(unittest.TestCase):
             "signal +254 712 345 678 3:15 pm at the gate": run_on,
             "send a signal message to +15551234567 2:30 is fine": run_on,
             "signal +15551234567:7pm works": run_on,
-            "text bob on signal: hi": "I do not keep a contact list, so I cannot look up 'bob'.",
-            "signal @alice: hello": "I do not keep a contact list, so I cannot look up '@alice'.",
+            "text bob on signal: hi": "You have no contact called 'bob'.",
+            "signal @alice: hello": "You have no contact called '@alice'.",
             "send a signal message to 0712345678: hi": "international format",
             "signal 911 help": "Signal cannot reach short numbers such as 911.",
         }
@@ -243,7 +243,7 @@ class RecipientTests(unittest.TestCase):
             "+12 34": "+12 34 is not a full international phone number.",
             "+0123456789": "is not a full international phone number.",
             "the police in Kenya": "Signal cannot reach emergency services. On a mobile phone 112",
-            "Mom": "I do not keep a contact list, so I cannot look up 'Mom'.",
+            "Mom": "You have no contact called 'Mom'.",
         }
         for text, expected in cases.items():
             with self.subTest(text=text):

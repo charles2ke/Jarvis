@@ -215,9 +215,10 @@ def parse_recipient(text: str) -> Recipient:
             "police in <your country>' and I will find the number to dial."
         )
     raise SignalError(
-        f"I do not keep a contact list, so I cannot look up '{clean_text(raw)[:60]}'. "
+        f"You have no contact called '{clean_text(raw)[:60]}'. "
         "Give their Signal phone number with its country code (such as "
-        "+254712345678) or their Signal username (such as u:alice.42)."
+        "+254712345678) or their Signal username (such as u:alice.42), or save them "
+        "first with 'add contact Mom +254712345678'."
     )
 
 

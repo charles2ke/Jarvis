@@ -12,6 +12,8 @@ features for warning other people are not used, so Jarvis contacts no one.
 :func:`weather`
     The current conditions and today's range at a place, with °F or °C and
     mph or km/h beside the forecast's own units.
+:func:`forecast`
+    The conditions, range and chance of rain for each of the coming days.
 :func:`hazards`
     The alerts 5-Mins finds for a place, most severe first. A feed that fails
     is listed instead of hiding the others' alerts, and worldwide alerts are
@@ -36,7 +38,7 @@ import math
 import re
 import unicodedata
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from jarvis import projects, websearch
@@ -51,6 +53,7 @@ SAFETY_NOTE = (
     "and official alerts."
 )
 MAX_ALERTS = 8
+MAX_FORECAST_DAYS = 16
 MAX_SPACE_ALERTS = 5
 MAX_PLACE_CHARS = 100
 #: How many places to compare when the question names a region or country.
@@ -271,7 +274,7 @@ def _clean_place(place: object) -> str:
     if _fold(text) in _NOT_PLACES:
         raise AlertsError(
             "Jarvis does not know where you are, so please name a place, for example "
-            "'weather in Paris'."
+            "'weather in Paris', or save yours with 'set my location to Paris'."
         )
     if not text:
         raise AlertsError(
@@ -548,6 +551,51 @@ def weather(place: str, *, now: Optional[datetime] = None) -> str:
     return "\n".join(lines + _footer(hosts, when))
 
 
+def forecast(place: str, first: date, last: date, *, now: Optional[datetime] = None) -> str:
+    """The forecast at ``place`` for each day from ``first`` to ``last``.
+
+    Raises :class:`AlertsError` when the place or its forecast cannot be found.
+    """
+
+    when = _utc_now(now)
+    today = datetime.now().date() if now is None else now.date()
+    if (first - today).days >= MAX_FORECAST_DAYS:
+        raise AlertsError(f"The forecast only reaches {MAX_FORECAST_DAYS} days ahead.")
+    # One day more, because the place may already be on tomorrow's or still on yesterday's date.
+    span = min(MAX_FORECAST_DAYS, max(1, (last - today).days + 2))
+    found, answer, hosts = _at_place(place, "forecast", {"days": span})
+    if answer.get("error"):
+        raise AlertsError(
+            f"I couldn't get the forecast for {found.where} just now: {_reason(answer['error'])}."
+        )
+    unit = _plain(answer.get("unit"), 8)
+    lines = []
+    reached = first
+    for item in _list(answer.get("days"), "forecast"):
+        entry = _record(item, "forecast")
+        try:
+            day = date.fromisoformat(str(entry.get("date")))
+        except ValueError:
+            raise _unusable("forecast") from None
+        if not first <= day <= last:
+            continue
+        reached = day
+        high, low, rain = (_number(entry, key) for key in ("high", "low", "rain"))
+        parts = [_plain(entry.get("label"), 60) or "Weather unavailable"]
+        for name, value in (("high", high), ("low", low)):
+            if value is not None:
+                parts.append(f"{name} {_round(value)}{unit}{_other_scale(value, unit)}")
+        if rain is not None:
+            parts.append(f"{_round(rain)}% chance of rain or snow")
+        lines.append(f"- {day:%a} {day.day} {_MONTHS[day.month - 1]}: {', '.join(parts)}.")
+    if not lines:
+        raise AlertsError(f"No forecast came through for those days in {found.where}.")
+    if reached < last:
+        lines.append(f"- The forecast does not reach past {reached.day} {_MONTHS[reached.month - 1]}.")
+    heading = f"Forecast {'for' if found.label else 'at'} {found.where}:"
+    return "\n".join([heading] + lines + _footer(hosts, when))
+
+
 def _alert_lines(alert: _Alert, now: datetime, with_area: bool = True) -> List[str]:
     detail = alert.headline
     if with_area and alert.area and _fold(alert.area) not in _fold(detail):
@@ -650,10 +698,11 @@ def usage() -> str:
             f"I can read live weather and hazard alerts through {PROJECT}, which checks free "
             "public feeds:",
             "- 'weather in Paris' for the current conditions and today's range",
+            "- 'weather in Paris tomorrow' or '5-day forecast for Paris' for the coming days",
             "- 'hazards near Manila' or 'any earthquakes near Lima' for recent alerts nearby",
             "- 'space weather' for space weather and other worldwide alerts",
             "Name a city, add its region or country ('Paris, Texas'), or give coordinates "
-            "('48.85, 2.35').",
+            "('48.85, 2.35'). Say 'set my location to Paris' to ask for 'weather near me'.",
             "These go online, so web search must be on: start Jarvis with "
             "'--web-search manual' or '--web-search auto'.",
             "",

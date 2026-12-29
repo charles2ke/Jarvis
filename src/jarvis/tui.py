@@ -28,8 +28,9 @@ from jarvis import __version__, speech
 from jarvis.assistant import Assistant
 from jarvis.cli import EXIT_COMMANDS
 from jarvis.memory import Memory
-from jarvis.skills import Skill, voice_settings
+from jarvis.skills import Skill, SkillRegistry, voice_settings
 from jarvis.style import _EXAMPLE_LINE, _QUOTED, _SKILL_LINE, _can_encode
+from jarvis.ticker import Ticker
 
 Segment = Tuple[str, str]
 Row = List[Segment]
@@ -591,6 +592,9 @@ class App:
     the message being answered is cancelled or the app is closed, and should
     interrupt that thread so it calls :meth:`raise_if_cancelled`, such as
     from a SIGINT handler.
+
+    With ``ticking=True`` the screen wakes every second, so what another
+    thread passes to :meth:`announce` shows without a key press.
     """
 
     def __init__(
@@ -608,8 +612,10 @@ class App:
         clock: Callable[[], float] = time.monotonic,
         worker: bool = True,
         stop: Optional[Callable[[], None]] = None,
+        ticking: bool = False,
     ) -> None:
         self._respond = respond
+        self._ticking = ticking
         self._speak = speak
         self._use_worker = worker
         self._stop = stop
@@ -661,6 +667,11 @@ class App:
         """Show a progress note from a skill; safe to call from any thread."""
 
         self._events.put(("note", self._working_on, text))
+
+    def announce(self, text: str) -> None:
+        """Show something Jarvis says unasked, such as a reminder, from any thread."""
+
+        self._events.put(("jarvis", None, text))
 
     def close(self) -> None:
         """Stop answering: what is under way is cancelled and :meth:`serve` returns."""
@@ -772,7 +783,7 @@ class App:
             return 0.08
         if self._unfinished:
             return 0.15
-        return None
+        return 1.0 if self._ticking else None
 
     def submit(self, text: str) -> None:
         """Send ``text`` as if it had been typed and Enter pressed."""
@@ -1241,7 +1252,12 @@ def unavailable_reason(stdin=None, stdout=None) -> Optional[str]:
 
 
 def run(
-    memory: Memory, *, web_search: str = "auto", speak: bool = False, color: bool = False
+    memory: Memory,
+    *,
+    web_search: str = "auto",
+    speak: bool = False,
+    color: bool = False,
+    registry: Optional[SkillRegistry] = None,
 ) -> int:
     """Run the interface until the user leaves, and return the exit status."""
 
@@ -1260,7 +1276,7 @@ def run(
     def say(reply: str) -> None:
         speech.speak(reply, settings=voice_settings(memory))
 
-    assistant = Assistant(memory=memory, web_search=web_search, notify=notify)
+    assistant = Assistant(registry, memory, web_search=web_search, notify=notify)
     main = threading.current_thread()
     # Answering on the main thread lets Ctrl-C stop a skill with SIGINT, the
     # way it does at the plain prompt; no thread can be stopped otherwise.
@@ -1275,14 +1291,25 @@ def run(
         unicode=_can_encode(sys.stdout, _UNICODE_SAMPLE),
         worker=not answer_here,
         stop=(lambda: signal.pthread_kill(main.ident, signal.SIGINT)) if answer_here else None,
+        ticking=True,
     )
-    if answer_here:
-        _paint_elsewhere(curses, app, color)
-        return 0
-    try:
-        curses.wrapper(_loop, app, color)
-    finally:
-        app.close()
+
+    def announce(text: str) -> None:
+        app.announce(text)
+        if speak:
+            try:
+                say(text)
+            except speech.SpeechError as exc:
+                app.notify(f"(speech unavailable: {exc})")
+
+    with Ticker(assistant.due_notices, announce):
+        if answer_here:
+            _paint_elsewhere(curses, app, color)
+            return 0
+        try:
+            curses.wrapper(_loop, app, color)
+        finally:
+            app.close()
     return 0
 
 

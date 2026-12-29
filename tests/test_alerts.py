@@ -2,7 +2,7 @@ import json
 import os
 import tempfile
 import unittest
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from unittest import mock
 
 from project_support import ProjectTestCase, fake_project, missing_projects
@@ -471,6 +471,30 @@ class AlertsProjectTests(ProjectTestCase):
             ],
         )
         self.assertEqual(lines[-3], f"{ASKED_AT}: geocoding-api.open-meteo.com and api.open-meteo.com.")
+
+    def test_forecast_for_the_coming_days(self):
+        self.answer_with({**PLACES, FORECAST_URL: {
+            "current": FORECAST[FORECAST_URL]["current"],
+            "daily_units": {"temperature_2m_max": "°C"},
+            "daily": {
+                "time": ["2026-11-21", "2026-11-22", "2026-11-23"],
+                "weather_code": [3, 0, 61],
+                "temperature_2m_max": [14.1, 15.0, 9.6],
+                "temperature_2m_min": [7.9, 6.0, None],
+                "precipitation_probability_max": [10, 0, 85],
+            },
+        }})
+        reply = alerts.forecast("Sampleton", date(2026, 11, 22), date(2026, 11, 24), now=NOW)
+        lines = reply.splitlines()
+        self.assertEqual(lines[0], f"Forecast for {WHERE}:")
+        self.assertRegex(
+            lines[1],
+            r"^- Sun 22 Nov: .+, high 15°C \(59°F\), low 6°C \(43°F\), 0% chance of rain or snow\.$",
+        )
+        self.assertRegex(lines[2], r"^- Mon 23 Nov: .+, high 10°C \(49°F\), 85% chance")
+        self.assertEqual(lines[3], "- The forecast does not reach past 23 Nov.")
+        with self.assertRaisesRegex(AlertsError, "16 days ahead"):
+            alerts.forecast("Sampleton", date(2026, 12, 24), date(2026, 12, 24), now=NOW)
 
     def test_weather_by_coordinates_needs_no_lookup(self):
         self.answer_with(FORECAST)

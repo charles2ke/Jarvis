@@ -52,7 +52,7 @@ function moment(value) {
 export default async function setup(root) {
   const [
     { fetchAlerts, isWorldwideAlert, ALERT_WINDOW_DAYS },
-    { fetchWeather, formatTemperature, isRoughWeather },
+    { describeWeather, fetchWeather, formatTemperature, isRoughWeather },
     { searchCities },
   ] = await Promise.all(["alerts.js", "weather.js", "cities.js"].map((name) => load(root, name)));
 
@@ -98,6 +98,45 @@ export default async function setup(root) {
         ["temperature", "feelsLike", "high", "low"].map((key) => [key, formatTemperature(answer.weather[key], unit)]),
       );
       answer.rough = isRoughWeather(answer.weather);
+      return answer;
+    },
+
+    // fetchWeather only reads today, so its own request is widened to `days` days
+    // and the whole reply is kept.
+    async forecast(payload) {
+      const asked = [];
+      const request = requester(asked);
+      const { point, place, lookupError } = await locate(payload, request);
+      const answer = { place, lookupError, days: [], unit: "°C", error: null, asked };
+      if (!point) return answer;
+      let body = null;
+      async function widened(url, init) {
+        const address = new URL(String(url));
+        address.searchParams.set("forecast_days", String(payload.days));
+        address.searchParams.set(
+          "daily",
+          "weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max",
+        );
+        const response = await request(address, init);
+        const read = response.json;
+        response.json = async () => (body = await read());
+        return response;
+      }
+      try {
+        await fetchWeather(point, { fetchImpl: widened });
+      } catch (error) {
+        answer.error = error.message;
+        return answer;
+      }
+      const daily = body?.daily ?? {};
+      answer.unit = String(body?.daily_units?.temperature_2m_max ?? "°C");
+      answer.days = (Array.isArray(daily.time) ? daily.time : []).map((date, index) => ({
+        date,
+        label: describeWeather(daily.weather_code?.[index]).label,
+        high: daily.temperature_2m_max?.[index] ?? null,
+        low: daily.temperature_2m_min?.[index] ?? null,
+        rain: daily.precipitation_probability_max?.[index] ?? null,
+      }));
       return answer;
     },
 

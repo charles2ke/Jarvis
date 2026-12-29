@@ -1,0 +1,534 @@
+"""Read a local calendar (.ics) file: no account and no network.
+
+The file is only read, never copied or changed. Common repeats are worked out
+(daily, weekly, monthly and yearly with INTERVAL, COUNT, UNTIL, BYDAY,
+BYMONTHDAY, BYMONTH and EXDATE). A rule Jarvis cannot follow is reported
+instead of being guessed.
+"""
+
+from __future__ import annotations
+
+import calendar
+import os
+import re
+from dataclasses import dataclass, field
+from datetime import date, datetime, time, timedelta, timezone, tzinfo
+from pathlib import Path
+from typing import Any, Dict, Iterator, List, Mapping, Optional, Set, Tuple
+from zoneinfo import ZoneInfo
+
+from jarvis import dates, reminders, when
+from jarvis.memory import Memory
+from jarvis.nl import VERBATIM_POLITE, flatten
+
+SKILL = "calendar"
+KEY = "calendar_file"
+ENV_VAR = "JARVIS_CALENDAR"
+MAX_BYTES = 20_000_000
+MAX_SHOWN = 30
+#: How far a repeat is followed before giving up, in steps of its rule.
+MAX_STEPS = 50_000
+NEXT_DAYS = 366
+
+_END = r"\s*[?!.]*\s*$"
+_CAL = r"(?:calendar|agenda|schedule|diary)"
+_DAY = (
+    r"(?P<day>today|tonight|tomorrow|(?:the\s+)?day\s+after\s+tomorrow|this\s+week|next\s+week"
+    r"|(?:this|the)\s+weekend|(?:on\s+|this\s+|next\s+)?(?:mon|tues|wednes|thurs|fri|satur|sun)day"
+    r"|on\s+[^?!]+?)"
+)
+PATTERNS = (
+    VERBATIM_POLITE + r"(?:use|open|read|load|set)\s+(?:my\s+|the\s+)?" + _CAL
+    + r"(?:\s+file)?(?:\s+(?:to|at|from))?\s+(?P<file>.+\.ics)[\"']?" + _END,
+    VERBATIM_POLITE + r"(?P<forget>forget|remove|stop\s+using)\s+my\s+" + _CAL + r"(?:\s+file)?" + _END,
+    r"^\s*what(?:'s|\s+is|\s+do\s+i\s+have|\s+have\s+i\s+got)\s+(?:on\s+)?(?:for\s+|planned\s+|scheduled\s+)?"
+    r"(?:(?:in|on)\s+my\s+" + _CAL + r"\s+)?(?:for\s+)?(?<=\s)(?<!is\s)(?<!'s\s)" + _DAY + _END,
+    r"^\s*(?:(?:what(?:'s|\s+is)|show(?:\s+me)?|read|check)\s+)?(?:(?:on|in)\s+)?my\s+" + _CAL
+    + r"(?:\s+(?:like\s+)?(?:for\s+)?" + _DAY + r")?" + _END,
+    r"^\s*(?:(?:do\s+i\s+have|have\s+i\s+got|are\s+there)\s+(?:any|an)|what)\s+"
+    r"(?:events?|meetings?|appointments?)(?:\s+(?:do\s+i\s+have|are\s+there))?\s+" + _DAY + _END,
+    r"^\s*(?:what(?:'s|\s+is)|when(?:'s|\s+is))\s+my\s+(?P<next>next)\s+"
+    r"(?:event|meeting|appointment)" + _END,
+    r"^\s*am\s+i\s+(?P<free>free|busy)\s+" + _DAY + _END,
+)
+
+_WEEKDAYS = {"MO": 0, "TU": 1, "WE": 2, "TH": 3, "FR": 4, "SA": 5, "SU": 6}
+_RULE_PARTS = {"FREQ", "INTERVAL", "COUNT", "UNTIL", "BYDAY", "BYMONTHDAY", "BYMONTH", "WKST"}
+_DURATION = re.compile(
+    r"([+-])?P(?:(\d+)W)?(?:(\d+)D)?(?:T(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?)?$"
+)
+
+
+class CalendarError(ValueError):
+    """The calendar cannot be read; the message says why."""
+
+
+@dataclass
+class Event:
+    title: str
+    start: datetime
+    end: datetime
+    all_day: bool = False
+    place: str = ""
+
+
+@dataclass
+class _Entry:
+    """A VEVENT as written: the first event and how it repeats."""
+
+    uid: str
+    event: Event
+    rule: Dict[str, str] = field(default_factory=dict)
+    extra: List[datetime] = field(default_factory=list)
+    skipped: Set[datetime] = field(default_factory=set)
+    replaces: Optional[datetime] = None
+    zone: Optional[tzinfo] = None
+    cancelled: bool = False
+
+
+@dataclass
+class Calendar:
+    entries: List[_Entry]
+    problems: List[str]
+
+
+def _properties(text: str) -> Iterator[Tuple[str, Dict[str, str], str]]:
+    """Yield the name, the parameters and the value of each unfolded line."""
+
+    for line in re.sub(r"\r?\n[ \t]", "", text).splitlines():
+        found = re.match(r"([A-Za-z0-9-]+)((?:;[^\s:;=]+=(?:\"[^\"]*\"|[^\":;]*))*):(.*)$", line)
+        if found:
+            pairs = re.findall(r";([^=;]+)=(\"[^\"]*\"|[^\";]*)", found[2])
+            yield found[1].upper(), {key.upper(): value.strip('"') for key, value in pairs}, found[3]
+
+
+def _text(value: str) -> str:
+    value = re.sub(r"\\([nN,;\\])", lambda m: " " if m[1] in "nN" else m[1], value)
+    return flatten(re.sub(r"[\x00-\x1f\x7f-\x9f]", " ", value))[:200]
+
+
+def _zone(name: str, problems: List[str]) -> Optional[tzinfo]:
+    if not name:
+        return None
+    try:
+        return ZoneInfo(name)
+    except (KeyError, ValueError, OSError):
+        note = f"I do not know the time zone '{name[:60]}', so those times are shown as written."
+        if note not in problems:
+            problems.append(note)
+        return None
+
+
+def _moment(value: str, zone: Optional[tzinfo]) -> Tuple[datetime, bool]:
+    """Read a DATE or DATE-TIME in its own time zone; the flag is True for a date."""
+
+    value = value.strip()
+    if re.fullmatch(r"\d{8}", value):
+        return datetime.strptime(value, "%Y%m%d"), True
+    moment = datetime.strptime(value.rstrip("Z"), "%Y%m%dT%H%M%S")
+    if value.endswith("Z"):
+        return moment.replace(tzinfo=timezone.utc), False
+    return moment.replace(tzinfo=zone), False
+
+
+def _local(moment: datetime) -> datetime:
+    """``moment`` on this computer's clock, without its zone."""
+
+    return moment.astimezone().replace(tzinfo=None) if moment.tzinfo else moment
+
+
+def _duration(value: str) -> timedelta:
+    found = _DURATION.match(value.strip())
+    if not found:
+        raise ValueError(value)
+    weeks, days, hours, minutes, seconds = (int(part or 0) for part in found.groups()[1:])
+    span = timedelta(weeks=weeks, days=days, hours=hours, minutes=minutes, seconds=seconds)
+    return -span if found[1] == "-" else span
+
+
+def _entry(properties: List[Tuple[str, Dict[str, str], str]], problems: List[str]) -> Optional[_Entry]:
+    values = {name: (params, value) for name, params, value in properties}
+    if "DTSTART" not in values:
+        return None
+
+    def read(params: Dict[str, str], value: str) -> Tuple[datetime, bool]:
+        return _moment(value, _zone(params.get("TZID", ""), problems))
+
+    start, all_day = read(*values["DTSTART"])
+    if "DTEND" in values:
+        end = read(*values["DTEND"])[0]
+    elif "DURATION" in values:
+        end = start + _duration(values["DURATION"][1])
+    else:
+        end = start + timedelta(days=1 if all_day else 0)
+    title = _text(values.get("SUMMARY", ({}, ""))[1]) or "(no title)"
+    entry = _Entry(
+        uid=values.get("UID", ({}, ""))[1],
+        event=Event(title, start, max(end, start) if bool(end.tzinfo) == bool(start.tzinfo) else start,
+                    all_day, _text(values.get("LOCATION", ({}, ""))[1])),
+        zone=start.tzinfo,
+        cancelled=values.get("STATUS", ({}, ""))[1].strip().upper() == "CANCELLED",
+    )
+    if "RRULE" in values:
+        entry.rule = dict(
+            part.split("=", 1) for part in values["RRULE"][1].strip().upper().split(";") if "=" in part
+        )
+    if "RECURRENCE-ID" in values:
+        entry.replaces = _local(read(*values["RECURRENCE-ID"])[0])
+    for name, params, value in properties:
+        if name in ("EXDATE", "RDATE") and params.get("VALUE") != "PERIOD":
+            moments = [read(params, item)[0] for item in value.split(",") if item.strip()]
+            if name == "EXDATE":
+                entry.skipped |= {_local(moment) for moment in moments}
+            else:
+                entry.extra += moments
+    return entry
+
+
+def parse(text: str) -> Calendar:
+    """Read the events of an iCalendar file; damaged ones are reported and skipped."""
+
+    if "BEGIN:VCALENDAR" not in text.upper():
+        raise CalendarError("That file is not an iCalendar (.ics) file.")
+    entries: List[_Entry] = []
+    problems: List[str] = []
+    damaged = depth = 0
+    current: Optional[List[Tuple[str, Dict[str, str], str]]] = None
+    for name, params, value in _properties(text):
+        kind = value.strip().upper()
+        if name == "BEGIN" and kind == "VEVENT":
+            current, depth = [], 0
+        elif current is None:
+            continue
+        elif name == "BEGIN":  # an alarm inside the event
+            depth += 1
+        elif name == "END" and kind == "VEVENT":
+            try:
+                entry = _entry(current, problems)
+            except (ValueError, OverflowError):
+                entry = None
+            if entry is None:
+                damaged += 1
+            else:
+                entries.append(entry)
+            current = None
+        elif name == "END":
+            depth -= 1
+        elif not depth:
+            current.append((name, params, value))
+    if damaged:
+        problems.append(f"{damaged} event{'' if damaged == 1 else 's'} could not be read.")
+    return Calendar(entries, problems)
+
+
+def _month_days(year: int, month: int, rule: Dict[str, str], day: int) -> List[date]:
+    """The days in one month that BYDAY and BYMONTHDAY pick, else ``day``."""
+
+    length = calendar.monthrange(year, month)[1]
+    every = [date(year, month, number) for number in range(1, length + 1)]
+    if "BYMONTHDAY" in rule:
+        numbers = {int(part) for part in rule["BYMONTHDAY"].split(",")}
+        every = [item for item in every if item.day in numbers or item.day - length - 1 in numbers]
+    elif "BYDAY" not in rule:
+        return [item for item in every if item.day == day]
+    if "BYDAY" in rule:
+        picked = set()
+        for part in rule["BYDAY"].split(","):
+            found = re.fullmatch(r"([+-]?\d+)?(MO|TU|WE|TH|FR|SA|SU)", part.strip())
+            if not found:
+                raise ValueError(part)
+            same = [
+                date(year, month, number)
+                for number in range(1, length + 1)
+                if date(year, month, number).weekday() == _WEEKDAYS[found[2]]
+            ]
+            if found[1]:
+                position = int(found[1])
+                if position and abs(position) <= len(same):
+                    picked.add(same[position - 1 if position > 0 else position])
+            else:
+                picked |= set(same)
+        every = [item for item in every if item in picked]
+    return every
+
+
+def _repeat_days(rule: Dict[str, str], first: date) -> Iterator[date]:
+    """Every day the rule names, from ``first`` on, in order and without an end."""
+
+    frequency = rule["FREQ"]
+    interval = int(rule.get("INTERVAL", "1"))
+    months = {int(part) for part in rule["BYMONTH"].split(",")} if "BYMONTH" in rule else set()
+    if interval < 1:
+        raise ValueError("INTERVAL")
+    if frequency in ("DAILY", "WEEKLY"):
+        named = rule.get("BYDAY")
+        weekdays = {_WEEKDAYS[part.strip()] for part in named.split(",")} if named else set()
+        if frequency == "WEEKLY":
+            weekdays = weekdays or {first.weekday()}
+            offset = (first.weekday() - _WEEKDAYS[rule.get("WKST", "MO")]) % 7
+            week = first - timedelta(days=offset)
+        month_days = (
+            {int(part) for part in rule["BYMONTHDAY"].split(",")} if "BYMONTHDAY" in rule else set()
+        )
+        for step in range(MAX_STEPS):
+            days = (
+                [week + timedelta(days=7 * interval * step + index) for index in range(7)]
+                if frequency == "WEEKLY"
+                else [first + timedelta(days=interval * step)]
+            )
+            for day in days:
+                if (
+                    day >= first
+                    and (not weekdays or day.weekday() in weekdays)
+                    and (not months or day.month in months)
+                    and (not month_days or day.day in month_days)
+                ):
+                    yield day
+        return
+    for step in range(MAX_STEPS):
+        if frequency == "MONTHLY":
+            index = first.year * 12 + first.month - 1 + interval * step
+            targets = [(index // 12, index % 12 + 1)]
+            if months and targets[0][1] not in months:
+                continue
+        else:
+            year = first.year + interval * step
+            targets = [(year, month) for month in sorted(months or {first.month})]
+        for year, month in targets:
+            if year > 9998:
+                return
+            for day in _month_days(year, month, rule, first.day):
+                if day >= first:
+                    yield day
+
+
+def _starts(entry: _Entry, until: datetime, problems: List[str]) -> Iterator[datetime]:
+    """Each start of ``entry`` in its own zone, up to the local time ``until``."""
+
+    start = entry.event.start
+    rule = entry.rule
+    if not rule:
+        yield start
+        yield from entry.extra
+        return
+    unsupported = (
+        rule.get("FREQ") not in ("DAILY", "WEEKLY", "MONTHLY", "YEARLY")
+        or not set(rule) <= _RULE_PARTS
+        # "The 20th Monday of the year" counts weeks of the year, not of a month.
+        or (rule.get("FREQ") == "YEARLY" and "BYDAY" in rule and "BYMONTH" not in rule)
+        or (rule.get("FREQ") == "WEEKLY" and "BYMONTHDAY" in rule)
+    )
+    note = f"'{entry.event.title}' repeats in a way I cannot work out, so only its first date is included."
+    if unsupported:
+        problems.append(note)
+        yield start
+        return
+    try:
+        count = int(rule["COUNT"]) if "COUNT" in rule else None
+        last = None
+        if "UNTIL" in rule:
+            moment, is_date = _moment(rule["UNTIL"], entry.zone)
+            last = _local(moment) + (timedelta(days=1, seconds=-1) if is_date else timedelta(0))
+        seen = 0
+        for day in _repeat_days(rule, start.date()):
+            moment = datetime.combine(day, start.time(), start.tzinfo)
+            here = _local(moment)
+            if (count is not None and seen >= count) or (last and here > last) or here > until:
+                break
+            seen += 1
+            yield moment
+    except (ValueError, KeyError, OverflowError):
+        problems.append(note)
+        yield start
+    yield from entry.extra
+
+
+def between(calendar_: Calendar, start: datetime, end: datetime) -> Tuple[List[Event], List[str]]:
+    """The events that overlap ``start`` to ``end`` (local time), and what was left out."""
+
+    problems = list(calendar_.problems)
+    replaced = {(entry.uid, entry.replaces) for entry in calendar_.entries if entry.replaces}
+    found = []
+    for entry in calendar_.entries:
+        if entry.cancelled:
+            continue
+        span = entry.event.end - entry.event.start
+        noted: List[str] = []
+        for moment in _starts(entry, end, noted):
+            here = _local(moment)
+            if here in entry.skipped or (entry.replaces is None and (entry.uid, here) in replaced):
+                continue
+            finish = _local(moment + span)
+            if here < end and (finish > start or (finish == here and here >= start)):
+                event = entry.event
+                found.append(Event(event.title, here, finish, event.all_day, event.place))
+        problems += [note for note in noted if note not in problems]
+    unique = {(event.start, event.end, event.title): event for event in found}
+    return sorted(unique.values(), key=lambda e: (e.start.date(), not e.all_day, e.start)), problems
+
+
+def calendar_path(memory: Memory, environ: Optional[Mapping[str, str]] = None) -> str:
+    saved = memory.get(KEY)
+    configured = (os.environ if environ is None else environ).get(ENV_VAR, "").strip()
+    return saved if isinstance(saved, str) and saved else configured
+
+
+def load(path: str) -> Calendar:
+    file = Path(path).expanduser()
+    try:
+        if not file.is_file():
+            raise CalendarError(f"There is no calendar file at {file}.")
+        if file.stat().st_size > MAX_BYTES:
+            raise CalendarError("That calendar file is too big for me (over 20 MB).")
+        text = file.read_text(encoding="utf-8-sig", errors="replace")
+    except OSError as exc:
+        raise CalendarError(f"I could not read {file}: {exc.strerror or exc}.") from None
+    return parse(text)
+
+
+def line(event: Event, day: Optional[date] = None) -> str:
+    """One event, such as "09:30–10:00 Stand-up (Room 2)"."""
+
+    place = f" ({event.place})" if event.place else ""
+    if event.all_day or (day and event.start.date() < day < event.end.date()):
+        return f"All day: {event.title}{place}"
+    start = "until " if day and event.start.date() < day else f"{event.start:%H:%M}"
+    if start == "until ":
+        return f"until {event.end:%H:%M} {event.title}{place}"
+    if event.end == event.start:
+        end = ""
+    elif event.end.date() == event.start.date():
+        end = f"–{event.end:%H:%M}"
+    else:
+        end = f"–{event.end:%a %H:%M}"
+    return f"{start}{end} {event.title}{place}"
+
+
+def day_range(text: str, today: date) -> Optional[Tuple[date, date]]:
+    """The days a phrase such as "next week" covers."""
+
+    key = re.sub(r"^on\s+", "", flatten(text or "today").lower())
+    if key in ("today", "tonight"):
+        return today, today
+    monday = today - timedelta(days=today.weekday())
+    if key == "this week":
+        return today, monday + timedelta(days=6)
+    if key == "next week":
+        return monday + timedelta(days=7), monday + timedelta(days=13)
+    if key.endswith("weekend"):
+        saturday = today if today.weekday() == 6 else monday + timedelta(days=5)
+        return max(saturday, today), monday + timedelta(days=6)
+    found = dates.parse_date(key, today)
+    return (found.value, found.value) if found else None
+
+
+def day_lines(events: List[Event], day: date) -> List[str]:
+    start = datetime.combine(day, time())
+    end = start + timedelta(days=1)
+    return [
+        line(event, day)
+        for event in events
+        if event.start < end and (event.end > start or event.end == event.start >= start)
+    ]
+
+
+def _use(path: str, context: Any) -> str:
+    path = os.path.abspath(os.path.expanduser(flatten(path).strip("\"'")))
+    try:
+        found = load(path)
+    except CalendarError as exc:
+        return str(exc)
+    context.memory.set(KEY, path)
+    count = len(found.entries)
+    return (
+        f"I will read your calendar from {path} ({count} event{'' if count == 1 else 's'}). "
+        "Only the path is remembered; say 'forget my calendar' to stop."
+    )
+
+
+def handle(match: "re.Match[str]", context: Any) -> str:
+    memory, now = context.memory, when.local(context.now())
+    groups = match.groupdict()
+    if groups.get("file"):
+        return _use(groups["file"], context)
+    if groups.get("forget"):
+        memory.clear(KEY)
+        still = " JARVIS_CALENDAR still names one." if calendar_path(memory) else ""
+        return f"Done. I have forgotten where your calendar is; the file is untouched.{still}"
+    try:
+        days = day_range(groups.get("day") or "", now.date())
+    except dates.DateError as exc:
+        return str(exc)
+    if days is None:
+        from jarvis.skills import _continue_after
+
+        return _continue_after(SKILL, match, context)
+    first, last = days
+    path = calendar_path(memory)
+    if not path:
+        due = reminders.on_day(memory, now, first) if first == last else []
+        question = "Which calendar file should I read? Give me the path of an .ics file."
+        if due:
+            question = "Reminders:\n" + "\n".join(f"- {item}" for item in due) + f"\n{question}"
+        return context.ask(question, SKILL, slot="file", text=match.string)
+    try:
+        found = load(path)
+    except CalendarError as exc:
+        return str(exc)
+    if groups.get("next"):
+        events, problems = between(found, now, now + timedelta(days=NEXT_DAYS))
+        events = [event for event in events if event.start > now]
+        if not events:
+            reply = "There is nothing in your calendar in the next year."
+        else:
+            event = events[0]
+            clock = "" if event.all_day else f" at {event.start:%H:%M}"
+            place = f" ({event.place})" if event.place else ""
+            day = when.describe(event.start, now).rsplit(" at ", 1)[0]
+            reply = f"Next is {event.title}{place}, {day}{clock}."
+        return "\n".join([reply, *_problem_lines(problems)])
+    start = datetime.combine(first, time())
+    events, problems = between(found, start, datetime.combine(last, time()) + timedelta(days=1))
+    lines, count = [], 0
+    for offset in range((last - first).days + 1):
+        day = first + timedelta(days=offset)
+        entries = day_lines(events, day) + [
+            f"{item} (in Jarvis)" for item in reminders.on_day(memory, now, day)
+        ]
+        count += len(entries)
+        if entries:
+            if first != last:
+                lines.append(f"{dates.format_date(day)}:")
+            lines += [f"- {entry}" for entry in entries]
+    name = when.describe(start, now).rsplit(" at ", 1)[0] if first == last else (
+        f"from {dates.format_date(first)} to {dates.format_date(last)}"
+    )
+    if not lines:
+        reply = f"You have nothing in your calendar {name}."
+        if groups.get("free"):
+            reply = f"You look free {name}: nothing is in your calendar."
+        return "\n".join([reply, *_problem_lines(problems)])
+    if len(lines) > MAX_SHOWN:
+        lines = [*lines[:MAX_SHOWN], f"... and more; I found {count} in all."]
+    heading = f"Your calendar {name}:"
+    if groups.get("free"):
+        heading = f"You have {count} thing{'' if count == 1 else 's'} {name}:"
+    return "\n".join([heading, *lines, *_problem_lines(problems)])
+
+
+def _problem_lines(problems: List[str]) -> List[str]:
+    return [f"Note: {problem}" for problem in problems[:5]]
+
+
+def follow_up(text: str, data: Dict[str, Any], context: Any) -> Optional[str]:
+    """Take the path of the calendar file, then answer the first question."""
+
+    path = flatten(text).strip("\"' ")
+    if not path.lower().rstrip(".").endswith(".ics"):
+        return None
+    reply = _use(path.rstrip("."), context)
+    if not calendar_path(context.memory):
+        return context.ask(f"{reply} Which file should I read?", SKILL, slot="file", text=data["text"])
+    skill = context.registry.get(SKILL)
+    match = skill.match(data["text"]) if skill else None
+    return f"{reply}\n{handle(match, context)}" if match else reply
