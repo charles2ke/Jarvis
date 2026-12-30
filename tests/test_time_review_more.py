@@ -47,6 +47,13 @@ class TimeReviewMoreTests(unittest.TestCase):
         with self.assertRaises(when.WhenError):
             when.parse("in negative five minutes", NOW)
 
+    def test_out_of_range_duration_is_reported_without_hiding_ambiguity(self):
+        reply = self.jarvis.respond("set a timer for 3000000 days")
+        self.assertIn("too far away", reply)
+        self.assertIsNone(self.memory.get("reminders"))
+        with self.assertRaises(when.Ambiguous):
+            when.parse("7", NOW)
+
     def test_negative_duration_alarm_is_not_saved(self):
         reply = self.jarvis.respond("set an alarm in negative five minutes")
         self.assertIn("duration cannot be negative", reply)

@@ -489,10 +489,13 @@ to use `notify-send` (Linux) or `osascript` (macOS), or name your own program in
 arguments, never through a shell. On Windows, put double quotes around a
 program path or argument containing spaces.
 
-In an open session, a slow notification program, spoken notice or briefing does
-not hold up reminders on the screen. When you leave, Jarvis finishes a briefing
+In an open session, spoken replies and notices share one queue, so they do not
+talk over each other; slow speech does not hold up the screen. Voice settings
+are captured when each item is queued. A slow notification program or briefing
+does not hold up reminders on the screen. When you leave, Jarvis finishes a briefing
 it is preparing, but waits at most 10 seconds for desktop and spoken copies and
-says how many it left unfinished. `--check-reminders` waits for every notification before it exits.
+says how many it left unfinished. In listen mode, Jarvis waits for queued speech
+before listening again. `--check-reminders` waits for every notification before it exits.
 
 ### Questions back
 

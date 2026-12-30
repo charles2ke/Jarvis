@@ -193,8 +193,11 @@ def parse(text: str, now: datetime, meridiem: str = "") -> Optional[When]:
     try:
         span = duration(re.sub(r"^(?:in|after|for)\s+|\s+(?:from\s+now|time)$", "", key))
         if span is not None:
-            instant = timestamp(now) + span.total_seconds()
-            return When(from_timestamp(instant), instant=instant)
+            try:
+                instant = timestamp(now) + span.total_seconds()
+                return When(from_timestamp(instant), instant=instant)
+            except (ValueError, OSError):
+                raise WhenError("That is too far away for me.") from None
         return _parse_clock(key, now, meridiem)
     except OverflowError:
         raise WhenError("That is too far away for me.") from None

@@ -327,6 +327,9 @@ NOT_SUGGESTED = frozenset(
         "crisis-support",
         "signal-message",
         "home-assistant",
+        "contacts",
+        "home-location",
+        "briefing",
         "emergency-share",
         "emergency-text",
         "emergency-call",
@@ -1286,8 +1289,16 @@ def run(
         if app is not None:
             app.notify(text)
 
+    def prepare_speech(text: str):
+        settings = voice_settings(memory)
+
+        def deliver() -> None:
+            speech.speak(text, settings=settings)
+
+        return deliver
+
     def say(reply: str) -> None:
-        speech.speak(reply, settings=voice_settings(memory))
+        ticker.say(reply)
 
     assistant = Assistant(registry, memory, web_search=web_search, notify=notify)
     main = threading.current_thread()
@@ -1307,17 +1318,12 @@ def run(
         ticking=True,
     )
 
-    def say_notice(text: str) -> None:
-        try:
-            say(text)
-        except speech.SpeechError as exc:
-            app.notify(f"(speech unavailable: {exc})")
-
     ticker = Ticker(
         assistant.due_reminders,
         app.announce,
         slow_check=assistant.due_briefing,
-        copies=(assistant.notify_desktop, say_notice) if speak else (assistant.notify_desktop,),
+        copies=(assistant.notify_desktop,),
+        spoken=prepare_speech if speak else None,
     )
     try:
         with ticker:

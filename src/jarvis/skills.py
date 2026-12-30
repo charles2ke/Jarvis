@@ -3177,6 +3177,15 @@ _SIGNAL_NAME = (
     r"|boosters?|flares?|flow|paths?|pathways?|transduction|intelligence|noise|levels?|loss"
     r"|lights?|flags?|words?|app|messenger)\b)[^\W\d_][\w'\u2019.-]*(?:\s+[\w'\u2019.-]+){0,3})"
 )
+_SIGNAL_SAVED = tuple(
+    re.compile(
+        _VERBATIM_POLITE + r"signal\s+" + prefix
+        + r"(?P<recipient>[^\W\d_][\w'\u2019. -]{0,39}?)\s*:(?!\d)\s*"
+        r"(?P<message>(?s:.*?))\s*$",
+        re.IGNORECASE,
+    )
+    for prefix in ("", r"(?:" + _SIGNAL_NOUN + r"\s+)?(?:to\s+)?")
+)
 _SIGNAL_LEAD = re.compile(rf"(?:{_SIGNAL_DIGITS}|(?:u:|@)[^\s:]+)", re.IGNORECASE)
 
 
@@ -3540,6 +3549,7 @@ def build_default_registry(memory: Optional[Memory] = None) -> SkillRegistry:
                     "send a signal message to u:alice.42 saying the train is delayed",
                     "note to self on signal: buy milk",
                 ],
+                private=True,
             ),
             Skill(
                 name="emergency-share",

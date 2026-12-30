@@ -239,5 +239,283 @@ class PromptDeliveryTests(unittest.TestCase):
         send.assert_called_once()
 
 
+class SharedSpeechTests(unittest.TestCase):
+    def setUp(self):
+        self.started = threading.Event()
+        self.release = threading.Event()
+        self.addCleanup(self.release.set)
+        self.spoken = []
+        self.active = 0
+        self.overlap = False
+        self.lock = threading.Lock()
+
+    def speak(self, text, **_kwargs):
+        with self.lock:
+            self.active += 1
+            self.overlap |= self.active > 1
+            self.spoken.append(text)
+        if len(self.spoken) == 1:
+            self.started.set()
+            self.release.wait(5)
+        with self.lock:
+            self.active -= 1
+
+    def assistant(self):
+        ready = threading.Event()
+        taken = threading.Event()
+
+        class FakeAssistant:
+            name = "Jarvis"
+            registry = ()
+
+            def __init__(self, *_args, **_kwargs):
+                pass
+
+            def greet(self):
+                return "Hello."
+
+            def respond(self, text):
+                return f"Reply: {text}"
+
+            def due_reminders(self):
+                if ready.is_set() and not taken.is_set():
+                    taken.set()
+                    return ["Reminder: test."]
+                return []
+
+            def due_briefing(self):
+                return []
+
+            def notify_desktop(self, _text):
+                return None
+
+        return FakeAssistant, ready
+
+    @staticmethod
+    def fast_ticker(*args, **kwargs):
+        return Ticker(*args, interval=0.01, **kwargs)
+
+    def test_cli_shows_reply_and_reminder_while_speech_is_busy(self):
+        assistant, ready = self.assistant()
+        output = io.StringIO()
+        saw_reminder = threading.Event()
+        original_write = output.write
+
+        def write(text):
+            result = original_write(text)
+            if "Reminder: test." in text:
+                saw_reminder.set()
+            return result
+
+        output.write = write
+        calls = iter(["first", "second", "exit"])
+
+        def ask(_prompt):
+            message = next(calls)
+            if message == "second":
+                self.assertTrue(self.started.wait(2))
+                ready.set()
+                self.assertTrue(saw_reminder.wait(2))
+            if message == "exit":
+                self.assertIn("Reply: second", output.getvalue())
+                self.assertEqual(self.spoken, ["Reply: first"])
+                self.release.set()
+            return message
+
+        with (
+            mock.patch("jarvis.cli.Assistant", assistant),
+            mock.patch("jarvis.cli.Ticker", side_effect=self.fast_ticker),
+            mock.patch("jarvis.cli.speak", side_effect=self.speak),
+            mock.patch("jarvis.cli.sys.stdin", mock.Mock(isatty=lambda: True)),
+            mock.patch("builtins.input", side_effect=ask),
+            redirect_stdout(output),
+        ):
+            self.assertEqual(main(["--no-memory", "--speak", "--web-search", "off"]), 0)
+        self.assertEqual(self.spoken, ["Reply: first", "Reminder: test.", "Reply: second"])
+        self.assertFalse(self.overlap)
+
+    def test_tui_shows_reply_and_reminder_while_speech_is_busy(self):
+        assistant, ready = self.assistant()
+
+        def screen(_loop, app, _color):
+            app.submit("first")
+            self.assertTrue(app.settle(2))
+            self.assertTrue(self.started.wait(2))
+            ready.set()
+            deadline = threading.Event()
+            for _ in range(200):
+                app.poll()
+                if "Reminder: test." in app.frame(100, 24).text():
+                    break
+                deadline.wait(0.01)
+            else:
+                self.fail("reminder was not displayed")
+            app.submit("second")
+            self.assertTrue(app.settle(2))
+            self.assertIn("Reply: second", app.frame(100, 24).text())
+            self.assertEqual(self.spoken, ["Reply: first"])
+            self.release.set()
+            app.close()
+
+        with (
+            mock.patch("jarvis.tui.Assistant", assistant),
+            mock.patch("jarvis.tui.Ticker", side_effect=self.fast_ticker),
+            mock.patch("jarvis.tui.speech.speak", side_effect=self.speak),
+            mock.patch("jarvis.tui.threading.main_thread", return_value=object()),
+            mock.patch("curses.wrapper", side_effect=screen),
+        ):
+            self.assertEqual(tui.run(Memory(None), speak=True), 0)
+        self.assertEqual(self.spoken, ["Reply: first", "Reminder: test.", "Reply: second"])
+        self.assertFalse(self.overlap)
+
+    def test_speech_errors_do_not_stop_following_items(self):
+        shown, spoken = [], []
+
+        def prepare(text):
+            def deliver():
+                if text == "bad":
+                    raise ValueError("no voice")
+                spoken.append(text)
+            return deliver
+
+        with Ticker(lambda: [], shown.append, spoken=prepare) as ticker:
+            ticker.say("bad")
+            ticker.say("good")
+            ticker.wait_for_speech()
+        self.assertEqual(spoken, ["good"])
+        self.assertEqual(shown, ["(speech unavailable: no voice)"])
+
+    def test_piped_replies_are_shown_and_drained_on_exit(self):
+        assistant, _ = self.assistant()
+        output = io.StringIO()
+
+        def finish_input(_prompt):
+            self.assertTrue(self.started.wait(2))
+            self.assertIn("Reply: second", output.getvalue())
+            self.assertEqual(self.spoken, ["Reply: first"])
+            self.release.set()
+            raise EOFError
+
+        with (
+            mock.patch("jarvis.cli.Assistant", assistant),
+            mock.patch("jarvis.cli.speak", side_effect=self.speak),
+            mock.patch("jarvis.cli.sys.stdin", io.StringIO("first\nsecond\n")),
+            mock.patch("builtins.input", side_effect=finish_input),
+            redirect_stdout(output),
+        ):
+            self.assertEqual(main(["--no-memory", "--speak"]), 0)
+        self.assertEqual(self.spoken, ["Reply: first", "Reply: second"])
+
+    def test_piped_speech_uses_settings_when_each_reply_was_queued(self):
+        settings = []
+
+        def speak(text, **kwargs):
+            settings.append(kwargs["settings"])
+            self.speak(text, **kwargs)
+
+        def finish_input(_prompt):
+            self.assertTrue(self.started.wait(2))
+            self.release.set()
+            raise EOFError
+
+        with (
+            mock.patch.dict("os.environ", {"JARVIS_TTS_VOICE": "", "JARVIS_TTS_RATE": ""}),
+            mock.patch("jarvis.cli.speak", side_effect=speak),
+            mock.patch("jarvis.cli.sys.stdin", io.StringIO("hello\nset your voice to Daniel\n")),
+            mock.patch("builtins.input", side_effect=finish_input),
+            redirect_stdout(io.StringIO()),
+        ):
+            self.assertEqual(main(["--no-memory", "--speak", "--web-search", "off"]), 0)
+        self.assertIsNone(settings[0].voice)
+        self.assertEqual(settings[1].voice, "Daniel")
+
+    def test_listen_waits_for_speech_before_using_microphone_again(self):
+        assistant, _ = self.assistant()
+        second_listen = threading.Event()
+        result = []
+
+        def transcribe():
+            if not self.started.is_set():
+                return "first"
+            second_listen.set()
+            return "exit"
+
+        def run():
+            result.append(main(["--no-memory", "--speak", "--listen"]))
+
+        with (
+            mock.patch("jarvis.cli.Assistant", assistant),
+            mock.patch("jarvis.cli.speak", side_effect=self.speak),
+            mock.patch("jarvis.listen.transcribe", side_effect=transcribe),
+            mock.patch("jarvis.listen.after_wake_word", side_effect=lambda text: text),
+            redirect_stdout(io.StringIO()),
+        ):
+            thread = threading.Thread(target=run)
+            thread.start()
+            try:
+                self.assertTrue(self.started.wait(2))
+                self.assertFalse(second_listen.wait(0.1))
+            finally:
+                self.release.set()
+                thread.join(2)
+            self.assertFalse(thread.is_alive())
+        self.assertTrue(second_listen.is_set())
+        self.assertEqual(result, [0])
+
+    def test_speech_shutdown_reports_and_discards_unfinished_queue(self):
+        shown = []
+
+        def prepare(text):
+            return lambda: self.speak(text)
+
+        ticker = Ticker(lambda: [], shown.append, spoken=prepare, grace=0.05)
+        with ticker:
+            ticker.say("first")
+            self.assertTrue(self.started.wait(2))
+            ticker.say("second")
+        self.assertIn("did not wait for: 2", shown[0])
+        self.release.set()
+        ticker._speech_lane.thread.join(2)
+        self.assertEqual(self.spoken, ["first"])
+        self.assertEqual(len(shown), 1)
+
+    def test_cli_and_tui_report_speech_errors(self):
+        assistant, _ = self.assistant()
+        output = io.StringIO()
+        speaking = threading.Event()
+
+        def screen(_loop, app, _color):
+            app.submit("first")
+            self.assertTrue(app.settle(2))
+            self.assertTrue(speaking.wait(2))
+            app.close()
+            self.release.set()
+
+        def delayed_error(*_args, **_kwargs):
+            speaking.set()
+            self.release.wait(2)
+            raise ValueError("broken voice")
+
+        with (
+            mock.patch("jarvis.cli.Assistant", assistant),
+            mock.patch("jarvis.cli.speak", side_effect=ValueError("broken voice")),
+            mock.patch("jarvis.cli.sys.stdin", io.StringIO("first\nexit\n")),
+            redirect_stdout(output),
+        ):
+            self.assertEqual(main(["--no-memory", "--speak"]), 0)
+        self.assertIn("(speech unavailable: broken voice)", output.getvalue())
+
+        output = io.StringIO()
+        with (
+            mock.patch("jarvis.tui.Assistant", assistant),
+            mock.patch("jarvis.tui.speech.speak", side_effect=delayed_error),
+            mock.patch("jarvis.tui.threading.main_thread", return_value=object()),
+            mock.patch("curses.wrapper", side_effect=screen),
+            redirect_stdout(output),
+        ):
+            self.assertEqual(tui.run(Memory(None), speak=True), 0)
+        self.assertIn("(speech unavailable: broken voice)", output.getvalue())
+
+
 if __name__ == "__main__":
     unittest.main()

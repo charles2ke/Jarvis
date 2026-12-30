@@ -6,14 +6,16 @@ import threading
 from datetime import datetime
 from typing import Callable, List, Optional
 
-from jarvis import briefing, companion, dialogue, notifications, reminders, websearch
+from jarvis import briefing, companion, contacts, dialogue, notifications, reminders, websearch
 from jarvis.memory import Memory
 from jarvis.nl import normalize
 from jarvis.skills import (
     FALLBACK_RESPONSE,
     SkillContext,
     SkillRegistry,
+    _SIGNAL_SAVED,
     _never_search,
+    _signal_message,
     answer_unknown,
     build_default_registry,
 )
@@ -274,14 +276,21 @@ class Assistant:
     def _resolve_command(self, text: str):
         direct = self.registry.resolve(text)
         normalized = normalize(text)
-        if not normalized or normalized == text:
-            return direct
-        rewritten = self.registry.resolve(normalized)
-        if rewritten is None:
-            return direct
-        if direct is None:
-            return rewritten
+        rewritten = self.registry.resolve(normalized) if normalized and normalized != text else None
         order = {skill.name: index for index, skill in enumerate(self.registry)}
-        if order[rewritten[0].name] < order[direct[0].name]:
-            return rewritten
-        return direct
+        resolved = direct
+        if rewritten is not None and (
+            resolved is None or order[rewritten[0].name] < order[resolved[0].name]
+        ):
+            resolved = rewritten
+        signal = self.registry.get("signal-message")
+        if (
+            signal is not None
+            and signal.handler is _signal_message
+            and (resolved is None or order[signal.name] <= order[resolved[0].name])
+        ):
+            for pattern in _SIGNAL_SAVED:
+                match = pattern.match(text)
+                if match is not None and contacts.find(self.memory, match.group("recipient")):
+                    return signal, match
+        return resolved

@@ -5,7 +5,7 @@ from __future__ import annotations
 import threading
 import time
 from collections import deque
-from typing import Callable, Deque, Iterable, List, Optional, Sequence
+from typing import Any, Callable, Deque, Iterable, List, Optional, Sequence
 
 Copy = Callable[[str], Optional[str]]
 
@@ -21,10 +21,14 @@ def _thread(target: Callable[..., None], name: str, *args: object) -> threading.
 class _Lane:
     """Passes notices to one ``copy``, in order, on a thread of its own."""
 
-    def __init__(self, copy: Copy, show: Callable[[str], None], name: str) -> None:
+    def __init__(
+        self, copy: Callable[[Any], Optional[str]], show: Callable[[str], None], name: str,
+        error: str = "a reminder could not be delivered",
+    ) -> None:
         self._copy = copy
         self._show = show
-        self._waiting: Deque[str] = deque()
+        self._error = error
+        self._waiting: Deque[Any] = deque()
         self._changed = threading.Condition()
         self._busy = False
         self._closing = False
@@ -32,15 +36,21 @@ class _Lane:
         self._abandoned = False
         self.thread = _thread(self._run, name)
 
-    def offer(self, text: str) -> bool:
+    def offer(self, text: Any) -> bool:
         """Queue ``text`` without waiting; ``False`` when too many are waiting."""
 
         with self._changed:
-            if len(self._waiting) >= _MAX_WAITING:
+            if self._closing or len(self._waiting) >= _MAX_WAITING:
                 return False
             self._waiting.append(text)
             self._changed.notify_all()
             return True
+
+    def wait(self) -> None:
+        """Wait for the current queue to drain."""
+
+        with self._changed:
+            self._changed.wait_for(lambda: not self._waiting and not self._busy)
 
     def close(self, deadline: float) -> int:
         """Wait until ``deadline`` at most, and return how many copies are unfinished."""
@@ -68,10 +78,11 @@ class _Lane:
             try:
                 problem = self._copy(text)
             except Exception as exc:  # one failed copy must not stop the next
-                problem = f"(a reminder could not be delivered: {exc})"
+                problem = f"({self._error}: {exc})"
             with self._changed:
                 self._busy = False
                 abandoned = self._abandoned
+                self._changed.notify_all()
             if problem and not abandoned:
                 self._show(problem)
 
@@ -84,6 +95,8 @@ class Ticker:
     shown before anything from ``slow_check``. Each of ``copies`` receives every
     notice after it was shown, in order and on one thread each, for deliveries
     that may block, such as speech; text that one returns is shown as well.
+    ``spoken``, if supplied, prepares a no-argument delivery for each notice
+    and each call to :meth:`say`. These deliveries share a single ordered lane.
 
     Leaving the context waits for running checks and shows what they found.
     Copies then have ``grace`` seconds in total to finish. Any that do not are
@@ -98,6 +111,7 @@ class Ticker:
         *,
         slow_check: Optional[Callable[[], Iterable[str]]] = None,
         copies: Sequence[Copy] = (),
+        spoken: Optional[Callable[[str], Callable[[], None]]] = None,
         grace: float = 10.0,
     ) -> None:
         self._check = check
@@ -115,6 +129,13 @@ class Ticker:
         self._lanes: List[_Lane] = [
             _Lane(copy, self._display, f"copies-{number}") for number, copy in enumerate(copies, 1)
         ]
+        self._spoken = spoken
+        self._speech_lane = (
+            _Lane(lambda task: task(), self._display, "speech", "speech unavailable")
+            if spoken is not None else None
+        )
+        if self._speech_lane is not None:
+            self._lanes.append(self._speech_lane)
 
     def _display(self, text: str) -> None:
         with self._showing:
@@ -147,8 +168,30 @@ class Ticker:
         """Queue the copies of a notice that was already shown; never waits for one."""
 
         for lane in self._lanes:
+            if lane is self._speech_lane:
+                continue
             if not lane.offer(text):
                 self._display("(Too many notices are waiting, so I did not pass that one on.)")
+        self.say(text)
+
+    def say(self, text: str) -> None:
+        """Queue a spoken copy, sharing the lane used for reminders."""
+
+        if self._speech_lane is None or self._spoken is None:
+            return
+        try:
+            task = self._spoken(text)
+        except Exception as exc:
+            self._display(f"(speech unavailable: {exc})")
+            return
+        if not self._speech_lane.offer(task):
+            self._display("(Too many spoken copies are waiting, so I did not pass that one on.)")
+
+    def wait_for_speech(self) -> None:
+        """Wait for queued speech before listening to the microphone."""
+
+        if self._speech_lane is not None:
+            self._speech_lane.wait()
 
     def __enter__(self) -> "Ticker":
         for thread in self._checkers:

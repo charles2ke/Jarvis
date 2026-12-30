@@ -548,6 +548,17 @@ class AssistantWebTests(CleanEnvTestCase):
         self.assertEqual(search.calls, [])
         self.assertIn("Tell me what you would like to know more about", reply)
 
+    def test_saved_signal_name_with_search_words_keeps_message_private(self):
+        assistant = self.assistant(mode="auto")
+        search = fake_search()
+        with mock.patch("jarvis.websearch.search", search):
+            assistant.respond("add contact Light +15551234567")
+            reply = assistant.respond("signal Light: the test results are positive?")
+            follow_up = assistant.respond("look it up")
+        self.assertIn("Signal message for +15551234567", reply)
+        self.assertEqual(search.calls, [])
+        self.assertIn("What should I search the web for?", follow_up)
+
     def test_manual_mode_suggests_looking_it_up(self):
         search = fake_search()
         assistant = self.assistant(mode="manual")

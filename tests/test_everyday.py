@@ -509,6 +509,28 @@ class PlaceTests(EverydayTestCase):
 
 
 class ContactTests(EverydayTestCase):
+    def test_saved_names_with_signal_terms_preserve_the_message(self):
+        for name in ("Light", "John Light", "Signal Integrity"):
+            with self.subTest(name=name):
+                self.say(f"add contact {name} +254712345678")
+                reply = self.say(f"signal {name}: the test results are positive?")
+                self.assertIn("Signal message for +254712345678", reply)
+                self.assertIn("the test results are positive?", reply)
+        reply = self.say("signal Light: I want to kill myself")
+        self.assertNotIn("Signal message for", reply)
+        self.assertIn("stay safe", reply.lower())
+
+    def test_exact_saved_name_precedes_optional_signal_prefix(self):
+        self.say("add contact Light +254712345678", "add contact To Light +15551234567")
+        self.assertIn(
+            "Signal message for +15551234567",
+            self.say("signal To Light: hello"),
+        )
+        self.assertIn(
+            "Signal message for +254712345678",
+            self.say("signal message to Light: hello"),
+        )
+
     def test_names_work_for_signal(self):
         self.say("add contact Mom +254712345678")
         for message in ("signal mom: remind me at 5", "text my mom on signal: remind me at 5"):

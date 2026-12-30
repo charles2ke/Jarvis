@@ -213,11 +213,12 @@ def _typed_so_far() -> str:
     return readline.get_line_buffer()
 
 
-def _listen(assistant: Assistant, style: Style, say) -> int:
+def _listen(assistant: Assistant, style: Style, say, wait_for_speech=lambda: None) -> int:
     """Answer what is heard until the user says "exit" or presses Ctrl-C."""
 
     awake = False
     while True:
+        wait_for_speech()
         started = time.monotonic()
         try:
             heard = listen.transcribe()
@@ -234,7 +235,7 @@ def _listen(assistant: Assistant, style: Style, say) -> int:
         if asked.strip(" .!").lower() in EXIT_COMMANDS | {"stop listening", "goodbye"}:
             return 0
         reply = assistant.respond(asked)
-        print(style.reply(reply))
+        print(style.reply(reply), flush=True)
         say(reply)
 
 
@@ -317,16 +318,21 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             _say_aloud(reply, style, memory)
         return 0
 
-    def say(text: str) -> None:
-        if args.speak:
-            _say_aloud(text, style, memory)
+    def prepare_speech(text: str):
+        settings = voice_settings(memory)
 
-    def ticker(show) -> Ticker:
+        def deliver() -> None:
+            speak(text, settings=settings)
+
+        return deliver
+
+    def ticker(show, *, live: bool = True) -> Ticker:
         return Ticker(
-            assistant.due_reminders,
+            assistant.due_reminders if live else lambda: [],
             show,
-            slow_check=assistant.due_briefing,
-            copies=(assistant.notify_desktop, say) if args.speak else (assistant.notify_desktop,),
+            slow_check=assistant.due_briefing if live else None,
+            copies=(assistant.notify_desktop,) if live else (),
+            spoken=prepare_speech if args.speak else None,
         )
 
     banner = style.banner(__version__)
@@ -334,9 +340,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         print(banner)
     print(style.greeting(assistant.greet()))
     if args.listen:
-        with ticker(lambda text: print(style.reply(text))):
+        with ticker(lambda text: print(style.reply(text), flush=True)) as reminding:
             try:
-                status = _listen(assistant, style, say)
+                status = _listen(assistant, style, reminding.say, reminding.wait_for_speech)
             except KeyboardInterrupt:
                 print()
                 status = 0
@@ -350,12 +356,12 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
 
     # Piped sessions stay predictable: reminders wait for a real one.
     live = not piped and sys.stdin is not None and sys.stdin.isatty()
-    reminding = ticker(announce) if live else nullcontext()
+    reminding = ticker(announce, live=live) if live or args.speak else nullcontext()
     if live:
         for notice in assistant.due_reminders():
-            print(style.reply(notice))
+            print(style.reply(notice), flush=True)
             reminding.send_copies(notice)
-    with reminding:
+    with reminding as running_ticker:
         while True:
             try:
                 message = piped.pop(0) if piped else input(style.prompt())
@@ -372,8 +378,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             except KeyboardInterrupt:
                 print("\n" + style.note("(cancelled)"))
                 continue
-            print(style.reply(reply))
-            say(reply)
+            print(style.reply(reply), flush=True)
+            if running_ticker is not None:
+                running_ticker.say(reply)
     print(style.reply("Goodbye."))
     return 0
 
