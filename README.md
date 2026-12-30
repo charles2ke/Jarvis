@@ -471,6 +471,7 @@ jarvis "remind me to take the bins out every monday at 7pm"
 In a session, also try `set a pasta timer for 9 minutes`, `set an alarm for
 7am`, `show my reminders`, `how long is left on my timer?`, `cancel the pasta
 timer` and `snooze for 5 minutes`.
+Reminder descriptions parsed together with a time are limited to 200 characters.
 
 They go off while an interactive session is open. Jarvis is not a background
 service: with no session open, anything missed is shown when the next one

@@ -116,7 +116,7 @@ def lookup(text: str, target: str, source: str = "") -> List[Tuple[str, str]]:
         if source in ("", "english") and key in map(_key, english):
             if target in others:
                 found.append(("english", others[target]))
-            continue
+                continue
         for language, cell in others.items():
             if source in ("", language) and language != target and key in _forms(cell):
                 translation = english[0] if target == "english" else others.get(target)

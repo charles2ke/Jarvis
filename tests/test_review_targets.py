@@ -15,7 +15,7 @@ from jarvis.skills import Skill, build_default_registry
 class AuthorizedReviewTargetTests(unittest.TestCase):
     def test_voice_answer_reaches_open_alarm_question(self):
         now = datetime(2026, 12, 30, 9, 0)
-        assistant = Assistant(memory=Memory(), now=lambda: now)
+        assistant = Assistant(memory=Memory(None), now=lambda: now)
         self.assertIn("For when?", assistant.respond("set an alarm"))
         with mock.patch("jarvis.listen.transcribe", return_value="in five minutes"):
             reply = assistant.respond("listen")

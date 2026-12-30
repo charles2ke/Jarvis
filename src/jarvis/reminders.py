@@ -38,13 +38,17 @@ PATTERNS = (
     r"^\s*(?:how\s+(?:long|much\s+time)\s+(?:is\s+)?(?:left|remaining)|time\s+left)"
     r"(?:\s+(?:on|for|in)\s+(?:my|the)\s+(?:\S+\s+)?(?P<list>timers?|alarms?))" + _END,
     # Cancelling and snoozing.
-    VERBATIM_POLITE + r"(?:cancel|delete|remove|clear|stop|turn\s+off|dismiss)\s+(?P<all>all\s+)?"
+    VERBATIM_POLITE + r"(?!.*\b(?:from|off)\b.*\b(?:list|lists)\b)"
+    r"(?:cancel|delete|remove|clear|stop|turn\s+off|dismiss)\s+(?P<all>all\s+)?"
     r"(?:of\s+)?(?:my\s+|the\s+)?(?P<before>(?:\S+\s+){0,4}?)" + _KINDS
     + r"(?:\s+(?P<cancel>.+?))?" + _END,
     VERBATIM_POLITE + r"(?P<snooze>snooze)(?:\s+(?:it|that|the\s+(?:alarm|reminder|timer)))?"
     r"(?:\s+(?:for\s+)?(?P<span>.+?))?" + _END,
     # Setting. Text is matched as typed, so numbers in it are kept.
-    VERBATIM_POLITE + r"(?:set|start|create|make|add|give\s+me)\s+(?:me\s+)?(?:up\s+)?"
+    VERBATIM_POLITE
+    + r"(?!(?:set|start|create|make|add|give\s+me)\s+(?:(?:a|an|the)\s+)?"
+    r"(?:poem|haiku|limerick|acrostic|couplet|verse|ode)\b)"
+    + r"(?:set|start|create|make|add|give\s+me)\s+(?:me\s+)?(?:up\s+)?"
     r"(?!(?:an?\s+)?(?:note|to-do|todo)\b|.+\b(?:to|on)\s+(?:my\s+|the\s+|our\s+)?(?:\S+\s+)*list\b)"
     r"(?:an?\s+|another\s+|my\s+|the\s+)?(?:new\s+)?(?P<label>(?:[^\s.?!]+\s+){0,5}?)" + _KIND
     + r"(?!\s+(?:poem|haiku|limerick|acrostic|couplet|verse|ode)\b)(?:(?=\s|[:,])[\s:,]*(?P<body>(?s:.+?)))?" + _END,
@@ -226,7 +230,10 @@ def _set(groups: Dict[str, Optional[str]], context: Any) -> str:
         whole = (plain, re.sub(r"\bfor\s+(?=\d)", "at ", plain))
         time = next((form for form in whole if form and _is_time(form, now)), "")
     if not time:
-        text, time = when.split(body, now)
+        try:
+            text, time = when.split(body, now, MAX_TEXT)
+        except when.WhenError as exc:
+            return str(exc)
     text = _clean(text)
     if time and kind != "reminder":  # "an alarm called tea for tomorrow"
         text = re.sub(r"\s+for$", "", text)
@@ -244,15 +251,36 @@ def _set(groups: Dict[str, Optional[str]], context: Any) -> str:
             time, text = body[lead.end():], ""
     if label:
         words = re.sub(r"-", " ", label)
-        if not time and _is_time(words, now):
+        duration_prefix = False
+        if kind == "timer" and not time:
+            parts = words.strip().split()
+            duration_text = ""
+            duration_span = None
+            remaining = ""
+            for end in range(1, len(parts) + 1):
+                prefix = " ".join(parts[:end])
+                try:
+                    span = when.duration(prefix)
+                except when.WhenError:
+                    span = None
+                if span is not None:
+                    duration_text, duration_span = prefix, span
+                    remaining = " ".join(parts[end:])
+            if duration_span is not None:
+                time, text = duration_text, _clean(remaining)
+                duration_prefix = True
+        if not duration_prefix and not time and _is_time(words, now):
             time = words
-        elif time and _is_time(words, now) and when.join(words, time, now):
+        elif not duration_prefix and time and _is_time(words, now) and when.join(words, time, now):
             time = when.join(words, time, now)  # "a 7am alarm for tomorrow"
-        else:
-            split_text, split_time = when.split(label, now)
-            if split_time and not time:
-                time, label = split_time, split_text
-            text = text or _clean(label)
+        elif not duration_prefix:
+            try:
+                split_text, split_time = when.split(label, now, MAX_TEXT)
+                if split_time and not time:
+                    time, label = split_time, split_text
+                text = text or _clean(label)
+            except when.WhenError as exc:
+                return str(exc)
     return _settle(kind, text, time, context)
 
 
@@ -333,13 +361,26 @@ def _find(entries: List[Dict[str, Any]], text: str, kind: str = "") -> List[Dict
     if exact or not key:
         return exact
     words = set(re.findall(r"\w+", key)) - {"the", "a", "an", "my", "one", "at"}
+
+    def searchable(entry: Dict[str, Any]) -> set:
+        found = set(re.findall(r"\w+", f"{entry['text']} {entry['kind']} {entry['due']:%H:%M %H}".lower()))
+        hour, minute = entry["due"].hour, entry["due"].minute
+        meridiem = "am" if hour < 12 else "pm"
+        clocks = (
+            f"{hour % 12 or 12}{meridiem}",
+            f"{hour:02d}:{minute:02d}",
+            f"{hour}:{minute:02d}",
+            f"{hour % 12 or 12}:{minute:02d}{meridiem}",
+        )
+        for clock in clocks:
+            found.update(re.findall(r"\w+", clock.lower()))
+        return found
     return [
         entry
         for entry in of_kind
         if words
         and words
-        <= set(re.findall(r"\w+", f"{entry['text']} {entry['kind']} {entry['due']:%H:%M %H}".lower()))
-        | {f"{entry['due'].hour % 12 or 12}{'am' if entry['due'].hour < 12 else 'pm'}"}
+        <= searchable(entry)
     ]
 
 
@@ -424,7 +465,11 @@ def handle(match: "re.Match[str]", context: Any) -> str:
     if groups.get("snooze"):
         return _snooze(groups.get("span") or "", context)
     if groups.get("remind") and re.match(r"of\s", groups.get("body") or "", re.IGNORECASE):
-        if not when.split(flatten(groups["body"]), context.now())[1]:
+        try:
+            split_time = when.split(flatten(groups["body"]), context.now(), MAX_TEXT)[1]
+        except when.WhenError as exc:
+            return str(exc)
+        if not split_time:
             # "remind me of the capital of France" is a question for another skill.
             from jarvis.skills import _continue_after
 
@@ -472,7 +517,10 @@ def follow_up(text: str, data: Dict[str, Any], context: Any) -> Optional[str]:
             return None
         if time:
             return _settle(kind, _clean(answer), time, context)
-        task, time = when.split(answer, now)
+        try:
+            task, time = when.split(answer, now, MAX_TEXT)
+        except when.WhenError as exc:
+            return str(exc)
         return _settle(kind, _clean(task), time, context)
     if slot == "meridiem":
         key = answer.lower()

@@ -673,6 +673,18 @@ class App:
 
         self._events.put(("jarvis", None, text))
 
+    def take_pending_announcements(self) -> List[str]:
+        """Take announcements still queued after the screen has stopped."""
+
+        pending = []
+        while True:
+            try:
+                kind, _, text = self._events.get_nowait()
+            except queue.Empty:
+                return pending
+            if kind == "jarvis":
+                pending.append(text)
+
     def close(self) -> None:
         """Stop answering: what is under way is cancelled and :meth:`serve` returns."""
 
@@ -1302,14 +1314,18 @@ def run(
             except speech.SpeechError as exc:
                 app.notify(f"(speech unavailable: {exc})")
 
-    with Ticker(assistant.due_notices, announce):
-        if answer_here:
-            _paint_elsewhere(curses, app, color)
-            return 0
-        try:
-            curses.wrapper(_loop, app, color)
-        finally:
-            app.close()
+    try:
+        with Ticker(assistant.due_notices, announce):
+            if answer_here:
+                _paint_elsewhere(curses, app, color)
+                return 0
+            try:
+                curses.wrapper(_loop, app, color)
+            finally:
+                app.close()
+    finally:
+        for notice in app.take_pending_announcements():
+            print(f"{assistant.name}: {clean(notice)}", flush=True)
     return 0
 
 

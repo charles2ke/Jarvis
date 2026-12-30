@@ -53,7 +53,11 @@ def claim(memory: Memory, now: datetime) -> Optional[bool]:
     now = when.local(now)
     if entry is None or entry["due"] > now:
         return None
-    late = now - entry["due"] > timedelta(hours=3)
+    grace = timedelta(hours=3)
+    last_recent = when.following(
+        entry["due"], entry["repeat"], now - grace - timedelta(microseconds=1)
+    )
+    late = last_recent is None or last_recent > now
     following = when.following(entry["due"], entry["repeat"], now)
     try:
         memory.set(KEY, {**entry, "due": (following or now).isoformat()})
@@ -100,9 +104,13 @@ def compose(
     if home and web:
         for title, read in (("Weather", alerts.weather), ("Hazards", alerts.hazards)):
             try:
-                reply = read(home).split("\n\n")[0]
+                reply = read(home)
                 if title == "Hazards":
-                    needs = needs or not reply.startswith("No hazard alerts")
+                    incomplete = any(
+                        marker in reply
+                        for marker in ("may be incomplete", "because none of the feeds answered")
+                    )
+                    needs = needs or not reply.startswith("No hazard alerts") or incomplete
                 lines.append(reply)
             except (alerts.AlertsError, projects.ProjectError, projects.ProjectUnavailable) as exc:
                 lines.append(f"{title}: not available ({str(exc).splitlines()[0]})")

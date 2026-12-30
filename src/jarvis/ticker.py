@@ -36,4 +36,6 @@ class Ticker:
 
     def __exit__(self, *_: object) -> None:
         self._stopped.set()
-        self._thread.join(2)  # Let a reminder that has just gone off be shown.
+        # A check may already have removed a reminder from memory. Do not let
+        # shutdown terminate its delivery before ``show`` has had a chance.
+        self._thread.join()

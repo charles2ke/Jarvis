@@ -62,13 +62,15 @@ _CLOCKS = tuple(
         _LEAD + r"\b" + _HOUR + r"\s*o'?clock\b",
         r"\b(?:at|by|around|before)\s+" + _HOUR + r"(?![\w:.])",
         r"^(?:for\s+)?" + _HOUR + r"(?=$|\s+(?:today|tonight|tomorrow|on|in|this)\b)",
-        r"(?<=\b(?:today|orrow) )" + _HOUR + r"$",
+        r"(?<=\btoday )" + _HOUR + r"$",
+        r"(?<=\btomorrow )" + _HOUR + r"$",
     )
 )
 # How a time has to start inside a longer sentence, so "read 1984" keeps its number.
 _STARTS_LIKE_TIME = re.compile(
-    r"(?:at|in|on|by|around|before|every|every\s?day|each|daily|weekdays|today|tonight"
+    r"(?:at|in|on|by|for|around|before|every|every\s?day|each|daily|weekdays|today|tonight"
     r"|tomorrow|this|next|noon|midday|midnight|half|quarter|the\s+day\s+after|" + _DAY_NAMES
+    + r"|\d{4}-\d{1,2}-\d{1,2}|\d{1,2}/\d{1,2}(?:/\d+)?"
     + r"|\d{1,2}(?:[:.]\d{2}|\s*(?:am|pm|a\.m|p\.m)|(?:st|nd|rd|th)?\s+(?:of\s+)?"
     + _MONTH + r")|" + _MONTH + r"\s+\d{1,2})(?![a-z\d])",
     re.IGNORECASE,
@@ -122,6 +124,8 @@ def duration(text: str) -> Optional[timedelta]:
         position = part.end()
     if not seconds:
         return None
+    if seconds < 0:
+        raise WhenError("A duration cannot be negative.")
     try:
         return timedelta(seconds=seconds)
     except OverflowError:
@@ -174,7 +178,7 @@ def parse(text: str, now: datetime, meridiem: str = "") -> Optional[When]:
     if not key:
         return None
     try:
-        span = duration(re.sub(r"^(?:in|after)\s+|\s+(?:from\s+now|time)$", "", key))
+        span = duration(re.sub(r"^(?:in|after|for)\s+|\s+(?:from\s+now|time)$", "", key))
         if span is not None:
             return When(now + span)
         return _parse_clock(key, now, meridiem)
@@ -263,7 +267,7 @@ def _parse_clock(key: str, now: datetime, meridiem: str) -> Optional[When]:
     return When(at, repeat)
 
 
-def split(text: str, now: datetime) -> Tuple[str, str]:
+def split(text: str, now: datetime, max_chars: int = 0) -> Tuple[str, str]:
     """Split "call mum at 5pm" into ``("call mum", "at 5pm")``.
 
     The time may also come first, or be in two parts: "tomorrow to call mum at
@@ -271,7 +275,10 @@ def split(text: str, now: datetime) -> Tuple[str, str]:
     is missing.
     """
 
-    words = flatten(text).strip().rstrip(" .!?").split(" ")
+    flat = flatten(text).strip().rstrip(" .!?")
+    if max_chars and len(flat) > max_chars:
+        raise WhenError(f"That reminder is more than {max_chars} characters.")
+    words = flat.split(" ")
 
     def is_time(candidate: str) -> bool:
         if not _STARTS_LIKE_TIME.match(candidate):
@@ -289,7 +296,9 @@ def split(text: str, now: datetime) -> Tuple[str, str]:
     leading = " ".join(words[:first]).rstrip(",:")
     if leading and trailing:
         # "for tomorrow" says what the task is about, not when to be told.
-        about = first < last and words[last - 1].lower() in _ABOUT
+        about = first < last and (
+            words[last - 1].lower() in _ABOUT or words[last].lower() == "for"
+        )
         both = "" if about else join(leading, trailing, now)
         if both:
             return " ".join(words[first:last]), both

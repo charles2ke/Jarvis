@@ -155,6 +155,14 @@ def _entry(properties: List[Tuple[str, Dict[str, str], str]], problems: List[str
     uid = values.get("UID", ({}, ""))[1]
     recurrence = values.get("RECURRENCE-ID")
     cancelled = values.get("STATUS", ({}, ""))[1].strip().upper() == "CANCELLED"
+    if recurrence and recurrence[0].get("RANGE"):
+        range_name = recurrence[0]["RANGE"].upper()
+        note = (
+            f"Calendar recurrence range '{range_name}' is not supported, "
+            "so those events may be incomplete."
+        )
+        if note not in problems:
+            problems.append(note)
     if "DTSTART" not in values:
         if not uid or recurrence is None or not cancelled:
             return None
@@ -487,7 +495,7 @@ def handle(match: "re.Match[str]", context: Any) -> str:
         return f"Done. I have forgotten where your calendar is; the file is untouched.{still}"
     try:
         days = day_range(groups.get("day") or "", now.date())
-    except dates.DateError as exc:
+    except ValueError as exc:
         return str(exc)
     if days is None:
         from jarvis.skills import _continue_after

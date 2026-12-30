@@ -732,16 +732,17 @@ def add_groceries(memory, items: Iterable[str]) -> Tuple[List[str], List[str], L
     seen = {item.lower() for item in current}
     items = list(items)
     ticked = ticked_groceries(memory)
-    needed = {item.lower() for item in items}
-    again = {item for item in ticked if item.lower() in needed}
-    if again:  # Adding something that was ticked off means it is needed again.
-        seen -= {item.lower() for item in again}
-        current = [item for item in current if item not in again]
-    if memory.get(GROCERY_TICKED_KEY):
-        memory.set(GROCERY_TICKED_KEY, sorted(ticked - again))
     added, skipped, full = [], [], []
     for item in items:
-        if item.lower() in seen:
+        matching = next(
+            (current_item for current_item in current if current_item.lower() == item.lower()),
+            None,
+        )
+        if matching is not None and matching in ticked:
+            ticked = {ticked_item for ticked_item in ticked if ticked_item.lower() != item.lower()}
+            added.append(item)
+            continue
+        elif item.lower() in seen:
             skipped.append(item)
             continue
         if len(current) >= MAX_GROCERIES:
@@ -750,6 +751,8 @@ def add_groceries(memory, items: Iterable[str]) -> Tuple[List[str], List[str], L
         current.append(item)
         seen.add(item.lower())
         added.append(item)
+    if memory.get(GROCERY_TICKED_KEY) is not None:
+        memory.set(GROCERY_TICKED_KEY, sorted(ticked))
     if added:
         memory.set(GROCERY_KEY, current)
     return added, skipped, full

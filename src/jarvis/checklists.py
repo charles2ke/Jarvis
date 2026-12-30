@@ -23,7 +23,7 @@ MAX_TEXT = 200
 _LAST_LIST = companion.LAST_LIST_KEY
 
 _NUMBER = r"(?:item\s+|number\s+|#)?(\d{1,3})"
-_END = r"\s*[?!.]*\s*$"
+_END = r"(?:\s+(?:please|kindly))?\s*[?!.]*\s*$"
 _OUR = r"(?:(?:my|the|our)\s+)"
 _SHOPPING = r"(?:grocery|groceries|shopping)"
 _TODO = r"(?:to[\s-]?dos?|tasks?)"
@@ -260,6 +260,10 @@ def _edit(action: str, text: str, name: str, context: Any) -> str:
             return context.ask(
                 f"Which one do you mean?\n{options}",
                 SKILL, slot="item", action=action, list=places[0],
+                choices=[
+                    {"index": index, "number": index + 1, "text": entries[index]["text"]}
+                    for _, index in found
+                ],
             )
         chosen.setdefault(places[0], []).append(found[0][1])
     replies = [_change(memory, action, where, indexes) for where, indexes in chosen.items()]
@@ -279,6 +283,7 @@ def handle(match: "re.Match[str]", context: Any) -> str:
         return _add(memory, name, groups["add"])
     if groups.get("create"):
         if _entries(memory, name):
+            memory.set_session(_LAST_LIST, name)
             return _show(memory, name)
         if name != SHOPPING:
             if len(_load(memory)) >= MAX_LISTS:
@@ -331,10 +336,69 @@ def follow_up(text: str, data: Dict[str, Any], context: Any) -> Optional[str]:
 
     memory = context.memory
     if data["slot"] == "item":
-        found = _find(memory, text.strip().rstrip(".!?"), data["list"])
-        if len(found) != 1:
+        choices = data.get("choices") or []
+        entries = _entries(memory, data["list"]) or []
+        available = []
+        for choice in choices:
+            if not isinstance(choice, dict):
+                continue
+            original = choice.get("text")
+            if not isinstance(original, str):
+                continue
+            index = next(
+                (i for i, entry in enumerate(entries)
+                 if entry["text"].lower() == original.lower()),
+                None,
+            )
+            if index is not None:
+                available.append({
+                    "index": index,
+                    "number": choice.get("number", index + 1),
+                    "text": entries[index]["text"],
+                })
+
+        if not available:
             return None
-        return _change(memory, data["action"], data["list"], [found[0][1]])
+
+        def reask() -> str:
+            options = "\n".join(
+                f"{choice['number']}. {choice['text']}"
+                for choice in available
+            )
+            question = f"Please choose one:\n{options}"
+            return context.ask(
+                question, SKILL, slot="item", action=data["action"],
+                list=data["list"], choices=available,
+            )
+
+        cleaned = re.sub(r"\s+(?:please|kindly)$", "", text.strip().rstrip(".!?"), flags=re.I)
+        number = re.fullmatch(r"(?:item\s+|number\s+|#)?(\d{1,3})", cleaned, re.I)
+        if number:
+            position = int(number[1])
+            selected = next(
+                (choice for choice in available if choice["number"] == position),
+                None,
+            )
+            if selected is not None:
+                return _change(memory, data["action"], data["list"], [selected["index"]])
+            return reask()
+
+        lower = cleaned.lower()
+        exact = [
+            choice for choice in available
+            if choice["text"].lower() == lower
+        ]
+        if len(exact) == 1:
+            return _change(memory, data["action"], data["list"], [exact[0]["index"]])
+
+        partial = [
+            choice for choice in available
+            if _matches({"text": choice["text"], "done": False}, cleaned)
+            and choice["text"].lower() != lower
+        ]
+        if len(partial) == 1:
+            return _change(memory, data["action"], data["list"], [partial[0]["index"]])
+        return None
     name = _canonical(text)
     if data["slot"] == "add":
         known = name in (TODO, SHOPPING) or _entries(memory, name) is not None
