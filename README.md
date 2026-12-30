@@ -472,6 +472,9 @@ In a session, also try `set a pasta timer for 9 minutes`, `set an alarm for
 7am`, `show my reminders`, `how long is left on my timer?`, `cancel the pasta
 timer` and `snooze for 5 minutes`.
 Reminder descriptions parsed together with a time are limited to 200 characters.
+Timer durations and relative reminders measure elapsed time across daylight-saving
+changes. Alarms and repeating reminders set to a clock time stay on local wall
+time.
 
 They go off while an interactive session is open. Jarvis is not a background
 service: with no session open, anything missed is shown when the next one
@@ -483,7 +486,13 @@ the other saved.
 Desktop notifications are off by default. Set `JARVIS_NOTIFICATIONS_ENABLED=1`
 to use `notify-send` (Linux) or `osascript` (macOS), or name your own program in
 `JARVIS_NOTIFY_COMMAND`; it is given the title and the text as its last two
-arguments, never through a shell.
+arguments, never through a shell. On Windows, put double quotes around a
+program path or argument containing spaces.
+
+In an open session, a slow notification program, spoken notice or briefing does
+not hold up reminders on the screen. When you leave, Jarvis finishes a briefing
+it is preparing, but waits at most 10 seconds for desktop and spoken copies and
+says how many it left unfinished. `--check-reminders` waits for every notification before it exits.
 
 ### Questions back
 
@@ -550,7 +559,8 @@ Off by default. Jarvis has no speech recognition of its own: set
 `JARVIS_STT_ENABLED=1` and `JARVIS_STT_COMMAND` to a program of yours that
 records one utterance and prints the text, for example a small script around
 whisper.cpp or Vosk. Then say `listen` in a session, or run `jarvis --listen` to
-talk throughout. With `JARVIS_WAKE_WORD="hey jarvis"`, `--listen` ignores
+talk throughout. On Windows, double-quote a program path or argument containing
+spaces. With `JARVIS_WAKE_WORD="hey jarvis"`, `--listen` ignores
 anything that does not contain those words. The wake word is looked for in the
 transcript, so your program hears everything said while it runs.
 

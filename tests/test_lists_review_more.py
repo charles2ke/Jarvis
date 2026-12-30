@@ -52,6 +52,85 @@ class ListsReviewMoreTests(unittest.TestCase):
         reply = self.assistant.respond("1")
         self.assertIn("Ticked off red apples", reply)
 
+    def test_multi_item_edit_keeps_items_before_and_after_clarification(self):
+        self.assistant.respond("add red apples, green apples, pears and milk to my shopping list")
+
+        self.assistant.respond("tick off pears, apples and milk")
+        reply = self.assistant.respond("2")
+
+        self.assertIn("Ticked off pears, green apples, milk", reply)
+        self.assertEqual(
+            set(companion.ticked_groceries(self.memory)),
+            {"pears", "green apples", "milk"},
+        )
+
+    def test_multi_item_edit_reasks_repeated_ambiguity_and_reports_missing(self):
+        self.assistant.respond(
+            "add red apples, green apples, red pears and green pears to my shopping list"
+        )
+
+        self.assistant.respond("tick off apples, pears and dragonfruit")
+        reply = self.assistant.respond("1")
+        self.assertIn("Which one do you mean?", reply)
+        reply = self.assistant.respond("4")
+
+        self.assertIn("Ticked off red apples, green pears", reply)
+        self.assertIn("'dragonfruit'", reply)
+        self.assertEqual(
+            set(companion.ticked_groceries(self.memory)),
+            {"red apples", "green pears"},
+        )
+
+    def test_removed_ambiguity_choice_does_not_redirect_to_current_position(self):
+        self.assistant.respond("add red apples, green apples and pears to my shopping list")
+        self.assistant.respond("tick off apples")
+        self.memory.set(companion.GROCERY_KEY, ["green apples", "pears"])
+
+        reply = self.assistant.respond("1")
+        self.assertIn("Please choose one:", reply)
+        self.assertIn("2. green apples", reply)
+        reply = self.assistant.respond("2")
+
+        self.assertIn("Ticked off green apples", reply)
+        self.assertEqual(companion.ticked_groceries(self.memory), {"green apples"})
+
+    def test_unrelated_request_with_all_choices_removed_does_not_apply_partial_edit(self):
+        self.assistant.respond("add red apples, green apples and pears to my shopping list")
+        self.assistant.respond("tick off pears and apples")
+        self.memory.set(companion.GROCERY_KEY, ["pears"])
+
+        reply = self.assistant.respond("show my to-do list")
+
+        self.assertIn("to-do list is empty", reply)
+        self.assertEqual(companion.ticked_groceries(self.memory), set())
+        self.assertIsNone(self.memory.get_session(dialogue.PENDING_KEY))
+
+    def test_obsolete_choices_skip_only_the_missing_item(self):
+        self.assistant.respond("add red apples, green apples and pears to my shopping list")
+        self.assistant.respond("tick off pears and apples")
+        self.memory.set(companion.GROCERY_KEY, ["pears"])
+
+        reply = self.assistant.respond("1")
+
+        self.assertIn("Ticked off pears", reply)
+        self.assertIn("'apples'", reply)
+        self.assertEqual(companion.ticked_groceries(self.memory), {"pears"})
+
+    def test_cross_list_choice_uses_the_original_item_identity(self):
+        self.assistant.respond("add electricity bill to my to-do list")
+        self.assistant.respond("make a house list")
+        self.assistant.respond("add electricity bill to my house list")
+        self.assistant.respond("tick off electricity")
+
+        saved = self.memory.get("checklists")
+        saved["house"] = [{"text": "electricity invoice", "done": False}]
+        self.memory.set("checklists", saved)
+        reply = self.assistant.respond("house")
+
+        self.assertIn("could not find 'electricity'", reply)
+        self.assertFalse(saved["to-do"][0]["done"])
+        self.assertFalse(self.memory.get("checklists")["house"][0]["done"])
+
     def test_unrelated_request_routes_after_ambiguous_item_question(self):
         self.assistant.respond("add red apples, green apples and pears to my shopping list")
         self.assistant.respond("tick off apples")

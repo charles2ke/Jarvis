@@ -321,12 +321,20 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         if args.speak:
             _say_aloud(text, style, memory)
 
+    def ticker(show) -> Ticker:
+        return Ticker(
+            assistant.due_reminders,
+            show,
+            slow_check=assistant.due_briefing,
+            copies=(assistant.notify_desktop, say) if args.speak else (assistant.notify_desktop,),
+        )
+
     banner = style.banner(__version__)
     if banner:
         print(banner)
     print(style.greeting(assistant.greet()))
     if args.listen:
-        with Ticker(assistant.due_notices, lambda text: (print(style.reply(text)), say(text))):
+        with ticker(lambda text: print(style.reply(text))):
             try:
                 status = _listen(assistant, style, say)
             except KeyboardInterrupt:
@@ -339,15 +347,15 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         # The user may be typing, so show the prompt and their words again.
         prompt = style.prompt().replace("\001", "").replace("\002", "")
         print(f"\n{style.reply(text)}\n{prompt}{_typed_so_far()}", end="", flush=True)
-        say(text)
 
     # Piped sessions stay predictable: reminders wait for a real one.
     live = not piped and sys.stdin is not None and sys.stdin.isatty()
+    reminding = ticker(announce) if live else nullcontext()
     if live:
-        for notice in chain.from_iterable(iter(assistant.due_notices, [])):
+        for notice in assistant.due_reminders():
             print(style.reply(notice))
-            say(notice)
-    with Ticker(assistant.due_notices, announce) if live else nullcontext():
+            reminding.send_copies(notice)
+    with reminding:
         while True:
             try:
                 message = piped.pop(0) if piped else input(style.prompt())

@@ -8,7 +8,7 @@ missed in between is told the next time, with the time it was due.
 from __future__ import annotations
 
 import re
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional
 
 from jarvis import when
@@ -77,24 +77,55 @@ def items(memory: Memory) -> List[Dict[str, Any]]:
     found = []
     for entry in saved if isinstance(saved, list) else []:
         try:
-            due = datetime.fromisoformat(entry["due"]).replace(tzinfo=None)
+            wall_due = datetime.fromisoformat(entry["due"])
+            if wall_due.tzinfo is not None:
+                wall_due = datetime.fromtimestamp(wall_due.timestamp())
+            repeat = str(entry.get("repeat") or "")
+            raw_deadline = entry.get("deadline") if not repeat else None
+            if raw_deadline:
+                deadline = datetime.fromisoformat(raw_deadline).timestamp()
+                due = when.from_timestamp(deadline)
+            else:
+                due = wall_due
+                deadline = None
             if entry["kind"] in KINDS:
                 found.append(
                     {
                         "kind": entry["kind"],
                         "text": str(entry.get("text") or ""),
                         "due": due,
-                        "repeat": str(entry.get("repeat") or ""),
+                        "wall_due": wall_due,
+                        "deadline": deadline,
+                        "repeat": repeat,
                     }
                 )
         except (KeyError, TypeError, ValueError, AttributeError):
             continue
-    return sorted(found, key=lambda entry: entry["due"])
+    return sorted(
+        found,
+        key=lambda entry: (
+            entry["deadline"]
+            if entry["deadline"] is not None
+            else when.timestamp(entry["due"])
+        ),
+    )
 
 
 def _save(memory: Memory, entries: List[Dict[str, Any]]) -> None:
     if entries:
-        memory.set(KEY, [{**entry, "due": entry["due"].isoformat()} for entry in entries])
+        saved = []
+        for entry in entries:
+            wall_due = entry.get("wall_due", entry["due"])
+            item = {key: value for key, value in entry.items() if key != "wall_due"}
+            item["due"] = wall_due.isoformat()
+            if entry.get("deadline") is not None and not entry.get("repeat"):
+                item["deadline"] = datetime.fromtimestamp(
+                    entry["deadline"], timezone.utc
+                ).isoformat()
+            else:
+                item.pop("deadline", None)
+            saved.append(item)
+        memory.set(KEY, saved)
     else:
         memory.clear(KEY)
 
@@ -108,7 +139,13 @@ def describe(entry: Dict[str, Any], now: datetime) -> str:
     """One line for a list: what it is and when it is due."""
 
     if entry["kind"] == "timer":
-        return f"{_title(entry)} — {when.describe_span(entry['due'] - when.local(now))} left"
+        deadline = entry["deadline"]
+        remaining = (
+            deadline - when.timestamp(now)
+            if deadline is not None
+            else when.timestamp(entry["due"]) - when.timestamp(now)
+        )
+        return f"{_title(entry)} — {when.describe_span(timedelta(seconds=remaining))} left"
     due = when.describe(entry["due"], now)
     if entry["repeat"]:
         return f"{_title(entry)} — {when.describe_repeat(entry['due'], entry['repeat'])} (next {due})"
@@ -123,21 +160,34 @@ def on_day(memory: Memory, now: datetime, day: Any) -> List[str]:
         due = entry["due"]
         if due.date() < day and entry["repeat"]:
             midnight = datetime.combine(day, datetime.min.time()) - timedelta(seconds=1)
-            due = when.following(due, entry["repeat"], midnight) or due
+            due = when.following(entry["wall_due"], entry["repeat"], midnight) or due
         if due.date() == day and entry["kind"] != "timer":
             found.append(f"{due:%H:%M} {_title(entry)}")
     return sorted(found)
+
+
+def _is_due(entry: Dict[str, Any], now: datetime) -> bool:
+    if entry["deadline"] is not None:
+        return entry["deadline"] <= when.timestamp(now)
+    return entry["due"] <= when.local(now)
+
+
+def any_due(memory: Memory, now: datetime) -> bool:
+    """Whether :func:`fire` has something to tell."""
+
+    return any(_is_due(entry, now) for entry in items(memory))
 
 
 def fire(memory: Memory, now: datetime) -> List[str]:
     """Return what is due, and remove it or move it on to its next repeat."""
 
     entries = items(memory)
-    now = when.local(now)
-    due = [entry for entry in entries if entry["due"] <= now]
+    due = [entry for entry in entries if _is_due(entry, now)]
     if not due:
         return []
-    keep = [entry for entry in entries if entry["due"] > now]
+    keep = [entry for entry in entries if not _is_due(entry, now)]
+    now_instant = when.timestamp(now)
+    now = when.local(now)
     told = []
     for entry in due:
         text = {
@@ -145,12 +195,24 @@ def fire(memory: Memory, now: datetime) -> List[str]:
             "alarm": "Alarm: " + (entry["text"] or f"it is {entry['due']:%H:%M}") + ".",
             "reminder": f"Reminder: {entry['text']}.",
         }[entry["kind"]].replace("..", ".")
-        if now - entry["due"] > _LATE:
+        late_by = (
+            now_instant - entry["deadline"]
+            if entry["deadline"] is not None
+            else (now - entry["due"]).total_seconds()
+        )
+        if late_by > _LATE.total_seconds():
             text += f" (It was due {when.describe(entry['due'], now)}.)"
         told.append(text)
-        following = when.following(entry["due"], entry["repeat"], now)
+        following = when.following(entry["wall_due"], entry["repeat"], now)
         if following is not None:
-            keep.append({**entry, "due": following})
+            keep.append(
+                {
+                    **entry,
+                    "due": following,
+                    "wall_due": following,
+                    "deadline": None,
+                }
+            )
     try:
         _save(memory, keep)
     except OSError as exc:  # Said now anyway; the file still has it for the next start.
@@ -169,7 +231,19 @@ def _add(memory: Memory, kind: str, text: str, moment: when.When, now: datetime)
     entries = items(memory)
     if len(entries) >= MAX_ITEMS:
         return f"You already have {MAX_ITEMS} reminders. Cancel some first with 'cancel all reminders'."
-    entry = {"kind": kind, "text": text[:MAX_TEXT], "due": moment.at, "repeat": moment.repeat}
+    deadline = None
+    if not moment.repeat:
+        deadline = moment.instant
+        if deadline is None and kind == "timer":
+            deadline = when.timestamp(moment.at)
+    entry = {
+        "kind": kind,
+        "text": text[:MAX_TEXT],
+        "due": moment.at,
+        "wall_due": moment.at,
+        "deadline": deadline,
+        "repeat": moment.repeat,
+    }
     _save(memory, [*entries, entry])
     if moment.repeat:
         due = (
@@ -179,7 +253,10 @@ def _add(memory: Memory, kind: str, text: str, moment: when.When, now: datetime)
     else:
         due = when.describe(moment.at, now)
     if kind == "timer":
-        span = when.describe_span(moment.at - when.local(now))
+        remaining = (
+            deadline if deadline is not None else when.timestamp(moment.at)
+        ) - when.timestamp(now)
+        span = when.describe_span(timedelta(seconds=remaining))
         name = f" '{entry['text']}'" if text else ""
         return f"Timer{name} set for {span}, until {moment.at:%H:%M:%S}. {_keeping(memory)}"
     if kind == "alarm":
@@ -444,7 +521,8 @@ def _snooze(span_text: str, context: Any) -> str:
     last = memory.get_session(_FIRED_KEY)
     if not isinstance(last, dict):
         return "Nothing has gone off in this session, so there is nothing to snooze."
-    moment = when.When(when.local(now) + SNOOZE)
+    instant = when.timestamp(now) + SNOOZE.total_seconds()
+    moment = when.When(when.from_timestamp(instant), instant=instant)
     if span_text:
         try:
             moment = when.parse(_POLITE_TAIL.sub("", span_text), now)
@@ -454,7 +532,8 @@ def _snooze(span_text: str, context: Any) -> str:
             return "I could not read that as a time. Try 'snooze for 5 minutes'."
     memory.clear_session(_FIRED_KEY)
     kind = last["kind"] if last["kind"] in ("timer", "alarm", "reminder") else "reminder"
-    return _add(memory, kind, last["text"], when.When(moment.at), now)
+    instant = moment.instant if moment.instant is not None else when.timestamp(moment.at)
+    return _add(memory, kind, last["text"], when.When(moment.at, instant=instant), now)
 
 
 def handle(match: "re.Match[str]", context: Any) -> str:

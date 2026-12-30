@@ -11,12 +11,11 @@ from __future__ import annotations
 
 import os
 import re
-import shlex
 import subprocess
 from typing import Any, Callable, Mapping, Optional
 
 from jarvis.nl import VERBATIM_POLITE, flatten
-from jarvis.notifications import flag
+from jarvis.notifications import flag, split_command
 
 ENABLE_ENV_VAR = "JARVIS_STT_ENABLED"
 COMMAND_ENV_VAR = "JARVIS_STT_COMMAND"
@@ -46,7 +45,7 @@ def transcribe(
             "records you and prints what you said."
         )
     try:
-        argv = shlex.split(values.get(COMMAND_ENV_VAR) or "", posix=os.name != "nt")
+        argv = split_command(values.get(COMMAND_ENV_VAR) or "", os.name == "nt")
     except ValueError as exc:
         raise ListenError(f"I could not read {COMMAND_ENV_VAR}: {exc}.") from None
     if not argv:

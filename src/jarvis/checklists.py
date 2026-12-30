@@ -216,6 +216,34 @@ def _find(memory: Memory, text: str, name: str) -> List[Tuple[str, int]]:
     return [(where, index) for score, where, index in found if best and score == best]
 
 
+def _item_ref(name: str, entries: List[Dict[str, Any]], index: int) -> Dict[str, Any]:
+    """Identify an entry by its text and occurrence, not its mutable position."""
+
+    text = entries[index]["text"]
+    occurrence = sum(
+        entry["text"].lower() == text.lower()
+        for entry in entries[:index]
+    )
+    return {"list": name, "text": text, "occurrence": occurrence}
+
+
+def _ref_index(memory: Memory, ref: Dict[str, Any]) -> Optional[int]:
+    """Find a previously selected entry after the list may have changed."""
+
+    name, text = ref.get("list"), ref.get("text")
+    occurrence = ref.get("occurrence")
+    if not isinstance(name, str) or not isinstance(text, str):
+        return None
+    entries = _entries(memory, name) or []
+    indexes = [
+        index for index, entry in enumerate(entries)
+        if entry["text"].lower() == text.lower()
+    ]
+    if not isinstance(occurrence, int) or occurrence < 0 or occurrence >= len(indexes):
+        return None
+    return indexes[occurrence]
+
+
 def _change(memory: Memory, action: str, where: str, indexes: List[int]) -> str:
     entries = list(_entries(memory, where) or [])
     texts = [entries[index]["text"] for index in indexes]
@@ -233,6 +261,87 @@ def _change(memory: Memory, action: str, where: str, indexes: List[int]) -> str:
     )
 
 
+def _item_question(
+    action: str,
+    item: str,
+    where: str,
+    found: List[Tuple[str, int]],
+    work: List[str],
+    chosen: List[Dict[str, Any]],
+    missing: List[str],
+    scope: str,
+    context: Any,
+) -> str:
+    entries = _entries(context.memory, where) or []
+    choices = [
+        {
+            "index": index,
+            "number": index + 1,
+            "text": entries[index]["text"],
+            "identity": _item_ref(where, entries, index),
+        }
+        for _, index in found
+    ]
+    options = "\n".join(f"{choice['number']}. {choice['text']}" for choice in choices)
+    return context.ask(
+        f"Which one do you mean?\n{options}",
+        SKILL, slot="item", action=action, list=where, item=item,
+        choices=choices, remaining=work, chosen=chosen, missing=missing, scope=scope,
+    )
+
+
+def _continue_edit(
+    action: str,
+    work: List[str],
+    scope: str,
+    chosen: List[Dict[str, Any]],
+    missing: List[str],
+    context: Any,
+) -> str:
+    memory = context.memory
+    remaining = list(work)
+    while remaining:
+        item = remaining.pop(0)
+        found = _find(memory, item, scope)
+        if not found:
+            missing.append(item)
+            continue
+        places = list(dict.fromkeys(where for where, _ in found))
+        if len(places) > 1:
+            list_choices: Dict[str, List[Dict[str, Any]]] = {}
+            for where, index in found:
+                entries = _entries(memory, where) or []
+                list_choices.setdefault(where, []).append(_item_ref(where, entries, index))
+            return context.ask(
+                f"'{item}' is on your {' and '.join(places)} lists. Which list do you mean?",
+                SKILL, slot="which", action=action, item=item, lists=places,
+                list_choices=list_choices,
+                remaining=remaining, chosen=chosen, missing=missing, scope=scope,
+            )
+        if len(found) > 1:
+            return _item_question(
+                action, item, places[0], found, remaining, chosen, missing, scope, context
+            )
+        where, index = found[0]
+        chosen.append(_item_ref(where, _entries(memory, where) or [], index))
+
+    indexes: Dict[str, List[int]] = {}
+    for ref in chosen:
+        index = _ref_index(memory, ref)
+        if index is None:
+            missing.append(str(ref.get("text", "")))
+            continue
+        indexes.setdefault(ref["list"], []).append(index)
+    replies = [
+        _change(memory, action, where, list(dict.fromkeys(items)))
+        for where, items in indexes.items()
+    ]
+    if missing:
+        place = f"your {scope} list" if scope else "any of your lists"
+        replies.append(f"I could not find {', '.join(repr(item) for item in missing)} on {place}.")
+    return " ".join(replies) or "There was nothing to change."
+
+
 def _edit(action: str, text: str, name: str, context: Any) -> str:
     """Tick, untick or remove the items in ``text``."""
 
@@ -241,36 +350,7 @@ def _edit(action: str, text: str, name: str, context: Any) -> str:
         name = str(memory.get_session(_LAST_LIST) or "")
     whole = _find(memory, text, name)
     wanted = [text] if len(whole) == 1 else (_split(text, "") or [text])
-    chosen: Dict[str, List[int]] = {}
-    missing = []
-    for item in wanted:
-        found = _find(memory, item, name)
-        if not found:
-            missing.append(item)
-            continue
-        places = list(dict.fromkeys(where for where, _ in found))
-        if len(places) > 1:
-            return context.ask(
-                f"'{item}' is on your {' and '.join(places)} lists. Which list do you mean?",
-                SKILL, slot="which", action=action, text=text,
-            )
-        if len(found) > 1:
-            entries = _entries(memory, places[0]) or []
-            options = "\n".join(f"{index + 1}. {entries[index]['text']}" for _, index in found)
-            return context.ask(
-                f"Which one do you mean?\n{options}",
-                SKILL, slot="item", action=action, list=places[0],
-                choices=[
-                    {"index": index, "number": index + 1, "text": entries[index]["text"]}
-                    for _, index in found
-                ],
-            )
-        chosen.setdefault(places[0], []).append(found[0][1])
-    replies = [_change(memory, action, where, indexes) for where, indexes in chosen.items()]
-    if missing:
-        place = f"your {name} list" if name else "any of your lists"
-        replies.append(f"I could not find {', '.join(repr(item) for item in missing)} on {place}.")
-    return " ".join(replies)
+    return _continue_edit(action, wanted, name, [], [], context)
 
 
 def handle(match: "re.Match[str]", context: Any) -> str:
@@ -337,28 +417,36 @@ def follow_up(text: str, data: Dict[str, Any], context: Any) -> Optional[str]:
     memory = context.memory
     if data["slot"] == "item":
         choices = data.get("choices") or []
-        entries = _entries(memory, data["list"]) or []
         available = []
         for choice in choices:
             if not isinstance(choice, dict):
                 continue
-            original = choice.get("text")
-            if not isinstance(original, str):
+            identity = choice.get("identity")
+            if not isinstance(identity, dict):
+                original = choice.get("text")
+                if not isinstance(original, str):
+                    continue
+                entries = _entries(memory, data["list"]) or []
+                original_index = next(
+                    (i for i, entry in enumerate(entries)
+                     if entry["text"].lower() == original.lower()),
+                    None,
+                )
+                identity = (
+                    _item_ref(data["list"], entries, original_index)
+                    if original_index is not None else None
+                )
+            if identity is None:
                 continue
-            index = next(
-                (i for i, entry in enumerate(entries)
-                 if entry["text"].lower() == original.lower()),
-                None,
-            )
+            index = _ref_index(memory, identity)
             if index is not None:
+                entries = _entries(memory, data["list"]) or []
                 available.append({
                     "index": index,
                     "number": choice.get("number", index + 1),
                     "text": entries[index]["text"],
+                    "identity": identity,
                 })
-
-        if not available:
-            return None
 
         def reask() -> str:
             options = "\n".join(
@@ -368,37 +456,123 @@ def follow_up(text: str, data: Dict[str, Any], context: Any) -> Optional[str]:
             question = f"Please choose one:\n{options}"
             return context.ask(
                 question, SKILL, slot="item", action=data["action"],
-                list=data["list"], choices=available,
+                list=data["list"], item=data.get("item"),
+                choices=available, remaining=data.get("remaining", []),
+                chosen=data.get("chosen", []), missing=data.get("missing", []),
+                scope=data.get("scope", ""),
             )
+
+        def continue_without_choice() -> str:
+            missing = list(data.get("missing", []))
+            missing.append(data.get("item", ""))
+            return _continue_edit(
+                data["action"], list(data.get("remaining", [])),
+                data.get("scope", ""), list(data.get("chosen", [])), missing, context,
+            )
+
+        if not available:
+            if context.is_request(text):
+                return None
+            return continue_without_choice()
 
         cleaned = re.sub(r"\s+(?:please|kindly)$", "", text.strip().rstrip(".!?"), flags=re.I)
         number = re.fullmatch(r"(?:item\s+|number\s+|#)?(\d{1,3})", cleaned, re.I)
+        selected = None
         if number:
             position = int(number[1])
             selected = next(
                 (choice for choice in available if choice["number"] == position),
                 None,
             )
-            if selected is not None:
-                return _change(memory, data["action"], data["list"], [selected["index"]])
+        else:
+            lower = cleaned.lower()
+            exact = [
+                choice for choice in available
+                if choice["text"].lower() == lower
+            ]
+            if len(exact) == 1:
+                selected = exact[0]
+            else:
+                partial = [
+                    choice for choice in available
+                    if _matches({"text": choice["text"], "done": False}, cleaned)
+                    and choice["text"].lower() != lower
+                ]
+                if len(partial) == 1:
+                    selected = partial[0]
+        if selected is None:
+            if not number and context.is_request(text):
+                return None
             return reask()
+        chosen = list(data.get("chosen", []))
+        chosen.append(selected["identity"])
+        return _continue_edit(
+            data["action"], list(data.get("remaining", [])),
+            data.get("scope", ""), chosen, list(data.get("missing", [])), context,
+        )
 
-        lower = cleaned.lower()
-        exact = [
-            choice for choice in available
-            if choice["text"].lower() == lower
+    if data["slot"] == "which":
+        name = _canonical(text)
+        lists = data.get("lists") or []
+        list_choices = data.get("list_choices")
+        list_choices = list_choices if isinstance(list_choices, dict) else {}
+        available: Dict[str, List[Tuple[Dict[str, Any], int]]] = {}
+        for where, refs in list_choices.items():
+            if not isinstance(where, str) or not isinstance(refs, list):
+                continue
+            matches = []
+            for ref in refs:
+                if isinstance(ref, dict):
+                    index = _ref_index(memory, ref)
+                    if index is not None:
+                        matches.append((ref, index))
+            if matches:
+                available[where] = matches
+        if not available and context.is_request(text):
+            return None
+        if not available:
+            missing = list(data.get("missing", []))
+            missing.append(data["item"])
+            return _continue_edit(
+                data["action"], list(data.get("remaining", [])),
+                data.get("scope", ""), list(data.get("chosen", [])), missing, context,
+            )
+        if name not in lists:
+            if context.is_request(text):
+                return None
+            choices = list(available)
+            return context.ask(
+                f"Please choose one of: {', '.join(choices)}.",
+                SKILL, slot="which", action=data["action"], item=data["item"],
+                lists=lists, list_choices=list_choices,
+                remaining=data.get("remaining", []),
+                chosen=data.get("chosen", []), missing=data.get("missing", []),
+                scope=data.get("scope", ""),
+            )
+        found = [
+            (name, index)
+            for ref, index in available.get(name, [])
         ]
-        if len(exact) == 1:
-            return _change(memory, data["action"], data["list"], [exact[0]["index"]])
+        if not found:
+            missing = list(data.get("missing", []))
+            missing.append(data["item"])
+            return _continue_edit(
+                data["action"], list(data.get("remaining", [])),
+                data.get("scope", ""), list(data.get("chosen", [])), missing, context,
+            )
+        if len(found) > 1:
+            return _item_question(
+                data["action"], data["item"], name, found,
+                list(data.get("remaining", [])), list(data.get("chosen", [])),
+                list(data.get("missing", [])), data.get("scope", ""), context,
+            )
+        chosen = list(data.get("chosen", []))
+        chosen.append(available[name][0][0])
+        return _continue_edit(
+            data["action"], list(data.get("remaining", [])),
+            data.get("scope", ""), chosen, list(data.get("missing", [])), context,
+        )
 
-        partial = [
-            choice for choice in available
-            if _matches({"text": choice["text"], "done": False}, cleaned)
-            and choice["text"].lower() != lower
-        ]
-        if len(partial) == 1:
-            return _change(memory, data["action"], data["list"], [partial[0]["index"]])
-        return None
     name = _canonical(text)
     if data["slot"] == "add":
         known = name in (TODO, SHOPPING) or _entries(memory, name) is not None

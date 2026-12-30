@@ -2,11 +2,13 @@
 
 import json
 import os
+import subprocess
 import tempfile
 import threading
 import unittest
 from datetime import datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
 from project_support import fake_project
@@ -389,6 +391,18 @@ class NotificationTests(EverydayTestCase):
         self.assertEqual(runner.call_args[0][0], ["my-notify", "-x", "Title", "$(rm) `x`"])
         self.assertNotIn("shell", runner.call_args[1])
 
+    def test_windows_quoted_command_preserves_arguments(self):
+        argv = [r"C:\Program Files\notify.exe", "--option", r"C:\folder with spaces\\", 'a"b', ""]
+        command = subprocess.list2cmdline(argv)
+        self.assertEqual(notifications.split_command(command, True), argv)
+        with mock.patch.object(notifications, "os", SimpleNamespace(name="nt")):
+            self.assertEqual(
+                notifications.build_command("Title", "Text", {"JARVIS_NOTIFY_COMMAND": command}),
+                [*argv, "Title", "Text"],
+            )
+        with self.assertRaises(ValueError):
+            notifications.split_command('"unterminated', True)
+
     def test_a_failure_is_said_once_and_loses_no_reminder(self):
         os.environ["JARVIS_NOTIFICATIONS_ENABLED"] = "1"
         os.environ["JARVIS_NOTIFY_COMMAND"] = "/no/such/program"
@@ -543,6 +557,14 @@ class ListenTests(EverydayTestCase):
         self.assertEqual(runner.call_args[0][0], ["hear", "--once"])
         with self.assertRaises(listen.ListenError):
             listen.transcribe(environ, self.heard("", code=2))
+
+    def test_windows_quoted_recognizer_path(self):
+        command = r'"C:\Program Files\STT\hear.exe" --once'
+        environ = {"JARVIS_STT_ENABLED": "1", "JARVIS_STT_COMMAND": command}
+        runner = self.heard("hello")
+        with mock.patch.object(listen, "os", SimpleNamespace(name="nt")):
+            self.assertEqual(listen.transcribe(environ, runner), "hello")
+        self.assertEqual(runner.call_args[0][0], [r"C:\Program Files\STT\hear.exe", "--once"])
 
     def test_what_is_heard_is_answered(self):
         with mock.patch.object(listen, "transcribe", return_value="calculate 2 + 2"):

@@ -7,7 +7,7 @@ the system locale.
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date, datetime, time, timedelta
 from typing import Callable, Optional, Tuple
 
@@ -89,6 +89,19 @@ class Ambiguous(WhenError):
 class When:
     at: datetime
     repeat: str = ""
+    instant: Optional[float] = field(default=None, compare=False)
+
+
+def timestamp(moment: datetime) -> float:
+    """Return epoch time using the same local-wall convention as ``local``."""
+
+    return local(moment).timestamp()
+
+
+def from_timestamp(instant: float) -> datetime:
+    """Return the local wall time for an absolute moment."""
+
+    return datetime.fromtimestamp(instant)
 
 
 def local(now: datetime) -> datetime:
@@ -180,7 +193,8 @@ def parse(text: str, now: datetime, meridiem: str = "") -> Optional[When]:
     try:
         span = duration(re.sub(r"^(?:in|after|for)\s+|\s+(?:from\s+now|time)$", "", key))
         if span is not None:
-            return When(now + span)
+            instant = timestamp(now) + span.total_seconds()
+            return When(from_timestamp(instant), instant=instant)
         return _parse_clock(key, now, meridiem)
     except OverflowError:
         raise WhenError("That is too far away for me.") from None

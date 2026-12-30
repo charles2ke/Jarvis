@@ -1307,16 +1307,20 @@ def run(
         ticking=True,
     )
 
-    def announce(text: str) -> None:
-        app.announce(text)
-        if speak:
-            try:
-                say(text)
-            except speech.SpeechError as exc:
-                app.notify(f"(speech unavailable: {exc})")
+    def say_notice(text: str) -> None:
+        try:
+            say(text)
+        except speech.SpeechError as exc:
+            app.notify(f"(speech unavailable: {exc})")
 
+    ticker = Ticker(
+        assistant.due_reminders,
+        app.announce,
+        slow_check=assistant.due_briefing,
+        copies=(assistant.notify_desktop, say_notice) if speak else (assistant.notify_desktop,),
+    )
     try:
-        with Ticker(assistant.due_notices, announce):
+        with ticker:
             if answer_here:
                 _paint_elsewhere(curses, app, color)
                 return 0

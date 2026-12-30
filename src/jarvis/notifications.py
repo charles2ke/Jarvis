@@ -35,6 +35,48 @@ def flag(name: str, environ: Optional[Mapping[str, str]] = None) -> bool:
     return str(values.get(name, "")).strip().lower() in TRUTHY
 
 
+def split_command(command: str, windows: bool) -> List[str]:
+    """Split a command without invoking a shell."""
+
+    if not windows:
+        return shlex.split(command)
+    args = []
+    index = 0
+    while index < len(command):
+        while index < len(command) and command[index] in " \t":
+            index += 1
+        if index == len(command):
+            break
+        arg = []
+        quoted = False
+        while index < len(command):
+            if command[index] in " \t" and not quoted:
+                break
+            slashes = 0
+            while index < len(command) and command[index] == "\\":
+                slashes += 1
+                index += 1
+            if index < len(command) and command[index] == '"':
+                arg.append("\\" * (slashes // 2))
+                if slashes % 2:
+                    arg.append('"')
+                elif quoted and index + 1 < len(command) and command[index + 1] == '"':
+                    arg.append('"')
+                    index += 1
+                else:
+                    quoted = not quoted
+                index += 1
+            else:
+                arg.append("\\" * slashes)
+                if index < len(command) and (quoted or command[index] not in " \t"):
+                    arg.append(command[index])
+                    index += 1
+        if quoted:
+            raise ValueError("No closing quotation")
+        args.append("".join(arg))
+    return args
+
+
 def build_command(
     title: str,
     text: str,
@@ -43,7 +85,7 @@ def build_command(
 ) -> List[str]:
     values = os.environ if environ is None else environ
     try:
-        custom = shlex.split(values.get(COMMAND_ENV_VAR) or "", posix=os.name != "nt")
+        custom = split_command(values.get(COMMAND_ENV_VAR) or "", os.name == "nt")
     except ValueError as exc:
         raise NotificationError(f"{COMMAND_ENV_VAR} could not be read: {exc}") from None
     if custom:

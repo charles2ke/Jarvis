@@ -181,9 +181,36 @@ class Assistant:
     def due_notices(self) -> List[str]:
         """Return the reminders and the briefing that are due, and notify about them.
 
+        This waits for the briefing and for the desktop notifications; a live
+        session polls :meth:`due_reminders` and :meth:`due_briefing` instead.
         Safe to call from another thread; returns nothing while a reply is being
         prepared, so call it again later. A briefing waits until no reminder is
         due, because its weather can take a while; call until nothing is returned.
+        """
+
+        notices = self.due_reminders() or self.due_briefing()
+        problems = [self.notify_desktop(notice) for notice in notices]
+        return notices + [problem for problem in problems if problem]
+
+    def due_reminders(self) -> List[str]:
+        """Return the reminders that are due, without waiting for anything slow.
+
+        Safe to call from another thread; returns nothing while a reply is being
+        prepared, so call it again later.
+        """
+
+        if not self._lock.acquire(blocking=False):
+            return []
+        try:
+            return reminders.fire(self.memory, self._context.now())
+        finally:
+            self._lock.release()
+
+    def due_briefing(self) -> List[str]:
+        """Return the briefing if it is due; reading its weather can take a while.
+
+        It stays due while a reminder is waiting for :meth:`due_reminders`.
+        Safe to call from another thread, as :meth:`due_reminders` is.
         """
 
         context = self._context
@@ -191,28 +218,32 @@ class Assistant:
             return []
         try:
             now = context.now()
-            notices = reminders.fire(self.memory, now)
-            brief = None if notices else briefing.claim(self.memory, now)
+            if reminders.any_due(self.memory, now):
+                return []
+            brief = briefing.claim(self.memory, now)
         finally:
             self._lock.release()
-        if brief is not None:  # Reads the weather, so the lock is not held.
-            try:
-                text = briefing.compose(
-                    self.memory, now, web=context.web_search != "off", only_if_needed=brief
-                )
-            except Exception as exc:  # never let a briefing stop the reminders
-                text = f"Briefing: I could not prepare it ({exc})."
-            if text:
-                notices.append(text)
-        for notice in list(notices):
-            title, _, body = notice.partition(": ")
-            try:
-                notifications.send(f"{self.name}: {title}" if body else self.name, body or title)
-            except notifications.NotificationError as exc:
-                if not self._notifications_failed:
-                    notices.append(f"(I could not show a desktop notification: {exc}.)")
+        if brief is None:
+            return []
+        try:  # Reads the weather, so the lock is not held.
+            text = briefing.compose(
+                self.memory, now, web=context.web_search != "off", only_if_needed=brief
+            )
+        except Exception as exc:  # never let a briefing stop the reminders
+            text = f"Briefing: I could not prepare it ({exc})."
+        return [text] if text else []
+
+    def notify_desktop(self, notice: str) -> Optional[str]:
+        """Show ``notice`` on the desktop if enabled; the first failure is returned as text."""
+
+        title, _, body = notice.partition(": ")
+        try:
+            notifications.send(f"{self.name}: {title}" if body else self.name, body or title)
+        except notifications.NotificationError as exc:
+            if not self._notifications_failed:
                 self._notifications_failed = True
-        return notices
+                return f"(I could not show a desktop notification: {exc}.)"
+        return None
 
     def _resolve(self, text: str):
         """Resolve ``text``, falling back to its normalized form.
