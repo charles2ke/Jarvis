@@ -1,4 +1,5 @@
 import json
+import socket
 import threading
 import unittest
 from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -81,10 +82,30 @@ class AddressTests(unittest.TestCase):
             with self.subTest(url=url):
                 self.assertEqual(homeassistant.base_url(environ(url)), url)
         for url in ("http://home.example.com", "http://8.8.8.8", "ftp://home", "", "home:8123",
-                    "https://user:" + "secret@home.example.com", "http://home/?x=1", "http://home:99999"):
+                    "https://user:" + "secret@home.example.com", "http://home/?x=1", "http://home:99999",
+                    "http://134744072", "http://0x08080808", "http://8%2e8%2e8%2e8"):
             with self.subTest(url=url), self.assertRaises(HomeAssistantError) as caught:
                 homeassistant.base_url(environ(url))
             self.assertNotIn("secret", str(caught.exception))
+
+    def test_http_hostname_is_resolved_and_pinned(self):
+        private = (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("192.168.1.5", 8123))
+        public = (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("8.8.8.8", 8123))
+        response = mock.MagicMock()
+        response.__enter__.return_value.read.return_value = json.dumps(
+            SendTests.reply("done")
+        ).encode()
+        opener = mock.Mock(return_value=response)
+        with mock.patch.object(homeassistant.socket, "getaddrinfo", return_value=[private]):
+            homeassistant.send("test", environ("http://homeassistant.local:8123"), opener)
+        request = opener.call_args.args[0]
+        self.assertEqual(request.full_url, "http://192.168.1.5:8123/api/conversation/process")
+        self.assertEqual(request.get_header("Host"), "homeassistant.local:8123")
+        opener.reset_mock()
+        with mock.patch.object(homeassistant.socket, "getaddrinfo", return_value=[private, public]):
+            with self.assertRaises(HomeAssistantError):
+                homeassistant.send("test", environ("http://homeassistant.local:8123"), opener)
+        opener.assert_not_called()
 
 
 class SkillTests(unittest.TestCase):

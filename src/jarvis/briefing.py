@@ -17,7 +17,7 @@ from jarvis.nl import VERBATIM_POLITE
 SKILL = "briefing"
 KEY = "briefing"
 _END = r"\s*[?!.]*\s*$"
-_BRIEF = r"(?:(?:morning|daily|evening)\s+)?(?:briefing|brief)"
+_BRIEF = r"(?:(?P<brief_period>morning|daily|evening)\s+)?(?:briefing|brief)"
 PATTERNS = (
     VERBATIM_POLITE + r"(?P<off>cancel|stop|turn\s+off|disable|delete|remove)\s+(?:my\s+|the\s+)?"
     r"(?:scheduled\s+)?" + _BRIEF + r"s?" + _END,
@@ -75,10 +75,15 @@ def compose(
     if path:
         try:
             midnight = datetime.combine(today, time())
-            events, _ = agenda.between(agenda.load(path), midnight, midnight + timedelta(days=1))
+            events, warnings = agenda.between(agenda.load(path), midnight, midnight + timedelta(days=1))
             entries = agenda.day_lines(events, today)
-            lines.append("Calendar: " + ("; ".join(entries) or "nothing today") + ".")
-            needs = needs or bool(entries)
+            if warnings:
+                summary = "; ".join(entries) if entries else "calendar data is incomplete"
+                lines.append("Calendar: " + summary + ". " + " ".join(warnings))
+                needs = True
+            else:
+                lines.append("Calendar: " + ("; ".join(entries) or "nothing today") + ".")
+                needs = needs or bool(entries)
         except agenda.CalendarError as exc:
             lines.append(f"Calendar: {exc}")
             needs = True
@@ -113,10 +118,17 @@ def compose(
     return f"Briefing: {dates.format_date(today)}\n" + "\n".join(lines)
 
 
-def _schedule(text: str, only_if_needed: bool, context: Any) -> str:
+def _schedule(
+    text: str, only_if_needed: bool, context: Any, period: Optional[str] = None
+) -> str:
     now = context.now()
     # A plain "at 7:30" is a morning briefing unless the user says otherwise.
-    meridiem = "pm" if re.search(r"evening|night|afternoon", text, re.I) else "am"
+    if re.search(r"\bmorning\b", text, re.I):
+        meridiem = "am"
+    elif re.search(r"\b(?:evening|night|afternoon)\b", text, re.I):
+        meridiem = "pm"
+    else:
+        meridiem = "pm" if period and period.lower() == "evening" else "am"
     try:
         moment = when.parse(text, now, meridiem)
     except when.WhenError as exc:
@@ -143,9 +155,15 @@ def handle(match: "re.Match[str]", context: Any) -> str:
         memory.clear(KEY)
         return "Done. I will not brief you unless you ask."
     if groups.get("ask"):
-        return context.ask("When should I brief you, for example 'every weekday at 7:30am'?", SKILL)
+        return context.ask(
+            "When should I brief you, for example 'every weekday at 7:30am'?",
+            SKILL,
+            period=groups.get("brief_period"),
+        )
     if groups.get("when"):
-        return _schedule(groups["when"], bool(groups.get("needed")), context)
+        return _schedule(
+            groups["when"], bool(groups.get("needed")), context, groups.get("brief_period")
+        )
     if groups.get("show"):
         entry = _saved(memory)
         if entry is None:
@@ -159,4 +177,4 @@ def handle(match: "re.Match[str]", context: Any) -> str:
 def follow_up(text: str, data: Dict[str, Any], context: Any) -> Optional[str]:
     if not when.answers(text, context.now(), context.is_request, "am"):
         return None
-    return _schedule(text, False, context)
+    return _schedule(text, bool(data.get("only_if_needed")), context, data.get("period"))

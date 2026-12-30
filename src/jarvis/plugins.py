@@ -60,7 +60,8 @@ def load(path: Path) -> Tuple[List[Any], List[Tuple[str, str]]]:
     from jarvis.skills import Skill
 
     entry = _entry(path)
-    name = "jarvis_addon_" + re.sub(r"\W", "_", path.stem)
+    # Hex encoding keeps hyphens, underscores and every character distinct.
+    name = "jarvis_addon_" + path.stem.encode("utf-8").hex()
     spec = importlib.util.spec_from_file_location(
         name, entry, submodule_search_locations=[str(path)] if path.is_dir() else None
     )
@@ -84,7 +85,15 @@ def register(registry: Any) -> List[str]:
     problems = []
     for path in installed():
         try:
-            for skill in load(path)[0]:
+            skills = load(path)[0]
+            names = [skill.name for skill in skills]
+            if len(names) != len(set(names)):
+                raise ValueError(f"A skill named '{next(name for name in names if names.count(name) > 1)}' "
+                                 "is already registered.")
+            for skill in skills:
+                if registry.get(skill.name) is not None:
+                    raise ValueError(f"A skill named '{skill.name}' is already registered.")
+            for skill in skills:
                 registry.register(skill)
         except (PluginError, ValueError) as exc:
             problems.append(f"add-on skipped: {exc}")
@@ -98,6 +107,23 @@ def _check(skills: List[Any], tests: List[Tuple[str, str]]) -> None:
     from jarvis.skills import build_default_registry
 
     registry = build_default_registry()
+    for path in installed():
+        try:
+            installed_skills = load(path)[0]
+            installed_names = [skill.name for skill in installed_skills]
+            if len(installed_names) != len(set(installed_names)):
+                continue
+            for skill in installed_skills:
+                if registry.get(skill.name) is not None:
+                    raise ValueError(f"A skill named '{skill.name}' is already registered.")
+            for skill in installed_skills:
+                registry.register(skill)
+        except (PluginError, ValueError):
+            continue
+    candidate_names = [skill.name for skill in skills]
+    if len(candidate_names) != len(set(candidate_names)):
+        duplicate = next(name for name in candidate_names if candidate_names.count(name) > 1)
+        raise PluginError(f"A skill named '{duplicate}' is already registered.")
     for skill in skills:
         if not skill.examples:
             raise PluginError(f"the skill '{skill.name}' has no examples")

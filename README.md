@@ -540,6 +540,8 @@ Off by default. To pass commands such as `turn off the stairs light` to your own
 
 Your words go to its conversation API. Plain `http` is accepted only for an
 address on your own network, so the token is not sent openly over the internet.
+For HTTP hostnames, every resolved address must be local; Jarvis connects to a
+validated address rather than resolving the hostname again.
 
 ### Voice input
 

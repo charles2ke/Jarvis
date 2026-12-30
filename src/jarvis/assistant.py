@@ -114,6 +114,19 @@ class Assistant:
 
         context = self._context
         context.text = text
+        resolved = self._resolve(text)
+        if resolved is not None and resolved[0].name == "listen":
+            dispatch = context.dispatch
+
+            def follow_transcript(message: str) -> str:
+                context.dispatch = dispatch
+                return self._follow_up(message)
+
+            context.dispatch = follow_transcript
+            try:
+                return self._route(text)
+            finally:
+                context.dispatch = dispatch
         pending = dialogue.take(self.memory, context.now())
         if pending is None or _never_search(context, text):
             return self._route(text)

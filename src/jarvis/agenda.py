@@ -148,11 +148,25 @@ def _duration(value: str) -> timedelta:
 
 def _entry(properties: List[Tuple[str, Dict[str, str], str]], problems: List[str]) -> Optional[_Entry]:
     values = {name: (params, value) for name, params, value in properties}
-    if "DTSTART" not in values:
-        return None
 
     def read(params: Dict[str, str], value: str) -> Tuple[datetime, bool]:
         return _moment(value, _zone(params.get("TZID", ""), problems))
+
+    uid = values.get("UID", ({}, ""))[1]
+    recurrence = values.get("RECURRENCE-ID")
+    cancelled = values.get("STATUS", ({}, ""))[1].strip().upper() == "CANCELLED"
+    if "DTSTART" not in values:
+        if not uid or recurrence is None or not cancelled:
+            return None
+        start = _local(read(*recurrence)[0])
+        title = _text(values.get("SUMMARY", ({}, ""))[1]) or "(no title)"
+        return _Entry(
+            uid=uid,
+            event=Event(title, start, start),
+            zone=start.tzinfo,
+            replaces=start,
+            cancelled=True,
+        )
 
     start, all_day = read(*values["DTSTART"])
     if "DTEND" in values:
@@ -163,11 +177,11 @@ def _entry(properties: List[Tuple[str, Dict[str, str], str]], problems: List[str
         end = start + timedelta(days=1 if all_day else 0)
     title = _text(values.get("SUMMARY", ({}, ""))[1]) or "(no title)"
     entry = _Entry(
-        uid=values.get("UID", ({}, ""))[1],
+        uid=uid,
         event=Event(title, start, max(end, start) if bool(end.tzinfo) == bool(start.tzinfo) else start,
                     all_day, _text(values.get("LOCATION", ({}, ""))[1])),
         zone=start.tzinfo,
-        cancelled=values.get("STATUS", ({}, ""))[1].strip().upper() == "CANCELLED",
+        cancelled=cancelled,
     )
     if "RRULE" in values:
         entry.rule = dict(
@@ -277,11 +291,16 @@ def _repeat_days(rule: Dict[str, str], first: date) -> Iterator[date]:
                 else [first + timedelta(days=interval * step)]
             )
             for day in days:
+                length = calendar.monthrange(day.year, day.month)[1]
                 if (
                     day >= first
                     and (not weekdays or day.weekday() in weekdays)
                     and (not months or day.month in months)
-                    and (not month_days or day.day in month_days)
+                    and (
+                        not month_days
+                        or day.day in month_days
+                        or day.day - length - 1 in month_days
+                    )
                 ):
                     yield day
         return
@@ -293,7 +312,10 @@ def _repeat_days(rule: Dict[str, str], first: date) -> Iterator[date]:
                 continue
         else:
             year = first.year + interval * step
-            targets = [(year, month) for month in sorted(months or {first.month})]
+            targets = [
+                (year, month)
+                for month in sorted(months or (range(1, 13) if "BYMONTHDAY" in rule else {first.month}))
+            ]
         for year, month in targets:
             if year > 9998:
                 return
@@ -349,7 +371,7 @@ def between(calendar_: Calendar, start: datetime, end: datetime) -> Tuple[List[E
     problems = list(calendar_.problems)
     replaced = {(entry.uid, entry.replaces) for entry in calendar_.entries if entry.replaces}
     found = []
-    for entry in calendar_.entries:
+    for entry_index, entry in enumerate(calendar_.entries):
         if entry.cancelled:
             continue
         span = entry.event.end - entry.event.start
@@ -362,11 +384,16 @@ def between(calendar_: Calendar, start: datetime, end: datetime) -> Tuple[List[E
                 finish = _local(moment + span)
                 if here < end and (finish > start or (finish == here and here >= start)):
                     event = entry.event
-                    found.append(Event(event.title, here, finish, event.all_day, event.place))
+                    found.append((
+                        ("uid", entry.uid) if entry.uid else ("entry", entry_index),
+                        Event(event.title, here, finish, event.all_day, event.place),
+                    ))
         except (OverflowError, ValueError):
             noted.append(f"'{entry.event.title}' has a date I cannot use, so I left it out.")
         problems += [note for note in noted if note not in problems]
-    unique = {(event.start, event.end, event.title): event for event in found}
+    unique = {}
+    for identity, event in found:
+        unique[(identity, event.start, event.end, event.title, event.place)] = event
     return sorted(unique.values(), key=lambda e: (e.start.date(), not e.all_day, e.start)), problems
 
 

@@ -17,6 +17,7 @@ from jarvis.nl import flatten, words_to_number
 DAILY, WEEKDAYS, WEEKLY = "daily", "weekdays", "weekly"
 
 _DAY_NAMES = r"(?:mon|tues|wednes|thurs|fri|satur|sun)day"
+_MONTH = rf"(?:{dates.MONTH_PATTERN})"
 _HOUR = (
     r"(?P<hour>\d{1,2}|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)"
 )
@@ -39,7 +40,7 @@ _CANNOT_REPEAT = re.compile(
     r"|fortnight|month|quarter|year)s?|hourly|weekly|monthly|yearly)\b"
 )
 _NAMES_DAY = re.compile(
-    rf"\b(?:every|each|daily|today|tonight|tomorrow|this|next|{_DAY_NAMES}s?|{dates.MONTH_PATTERN}"
+    rf"\b(?:every|each|daily|today|tonight|tomorrow|this|next|{_DAY_NAMES}s?|{_MONTH}"
     r"|\d{4}-\d{1,2}-\d{1,2}|\d{1,2}/\d{1,2}(?:/\d+)?)\b",
     re.IGNORECASE,
 )
@@ -54,7 +55,7 @@ _CLOCKS = tuple(
     for pattern in (
         _LEAD + r"\b(?P<named>noon|midday|midnight)\b",
         _LEAD + r"\b(?P<fraction>half\s+past|quarter\s+past|quarter\s+to)\s+" + _HOUR
-        + r"\b(?:\s*(?P<meridiem>am|pm)\b)?",
+        + r"(?:\s*(?P<meridiem>am|pm)\b|(?=[^\w]|$))",
         _LEAD + r"(?<![\d:.])(?P<hour>\d{1,2})[:.](?P<minute>\d{2})(?![\d:.])"
         r"(?:\s*(?P<meridiem>am|pm)\b)?",
         _LEAD + r"\b" + _HOUR + r"\s*(?:o'?clock\s*)?(?P<meridiem>am|pm)\b",
@@ -69,7 +70,7 @@ _STARTS_LIKE_TIME = re.compile(
     r"(?:at|in|on|by|around|before|every|every\s?day|each|daily|weekdays|today|tonight"
     r"|tomorrow|this|next|noon|midday|midnight|half|quarter|the\s+day\s+after|" + _DAY_NAMES
     + r"|\d{1,2}(?:[:.]\d{2}|\s*(?:am|pm|a\.m|p\.m)|(?:st|nd|rd|th)?\s+(?:of\s+)?"
-    + dates.MONTH_PATTERN + r")|" + dates.MONTH_PATTERN + r"\s+\d{1,2})(?![a-z\d])",
+    + _MONTH + r")|" + _MONTH + r"\s+\d{1,2})(?![a-z\d])",
     re.IGNORECASE,
 )
 
@@ -217,13 +218,13 @@ def _parse_clock(key: str, now: datetime, meridiem: str) -> Optional[When]:
     key = re.sub(r"\s+", " ", key)
     key = re.sub(r"^(?:on|by|at|for|in|from|this|starting)(?:\s+|$)|\s+(?:at|by|on|for)$", "", key)
     named_day: Optional[dates.NamedDate] = None
-    told = re.match(rf"^({_DAY_NAMES})\s+(?:the\s+)?(?=\d|{dates.MONTH_PATTERN}\b)", key)
+    told = re.match(rf"^({_DAY_NAMES})\s+(?:the\s+)?(?=\d|{_MONTH}\b)", key)
     if told:  # "friday 1 january" says the same day twice.
         key = key[told.end():]
     if key or weekday:
         try:
             named_day = dates.parse_date(key or weekday, now.date())
-        except dates.DateError as exc:
+        except (dates.DateError, ValueError) as exc:
             raise WhenError(str(exc)) from None
         if named_day is None:
             return None

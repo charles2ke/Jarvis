@@ -13,6 +13,7 @@ import ipaddress
 import json
 import os
 import re
+import socket
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -69,8 +70,28 @@ def _is_local(host: str) -> bool:
     try:
         address = ipaddress.ip_address(host)
     except ValueError:
-        return "." not in host or host.endswith((".local", ".lan", ".home.arpa", ".internal"))
+        return bool(re.fullmatch(r"[a-z][a-z0-9-]*(?:\.[a-z0-9-]+)*", host)) and (
+            "." not in host or host.endswith((".local", ".lan", ".home.arpa", ".internal"))
+        )
     return address.is_private or address.is_loopback or address.is_link_local
+
+
+def _pin_http(url: str) -> tuple[str, str]:
+    parts = urllib.parse.urlsplit(url)
+    host = parts.hostname or ""
+    try:
+        addresses = socket.getaddrinfo(host, parts.port or 80, type=socket.SOCK_STREAM)
+        resolved = [ipaddress.ip_address(info[4][0].split("%", 1)[0]) for info in addresses]
+    except (OSError, ValueError):
+        raise HomeAssistantError("the local Home Assistant address could not be resolved.") from None
+    if not resolved or not all(_is_local(str(address)) for address in resolved):
+        raise HomeAssistantError(f"{URL_ENV_VAR} must use https:// outside your local network.")
+    address = str(resolved[0])
+    if ":" in address:
+        address = f"[{address}]"
+    if parts.port is not None:
+        address += f":{parts.port}"
+    return urllib.parse.urlunsplit((parts.scheme, address, parts.path, "", "")), parts.netloc
 
 
 def base_url(environ: Mapping[str, str]) -> str:
@@ -101,6 +122,9 @@ def send(
 
     values = os.environ if environ is None else environ
     url = base_url(values)
+    host_header = None
+    if urllib.parse.urlsplit(url).scheme == "http":
+        url, host_header = _pin_http(url)
     token = (values.get(TOKEN_ENV_VAR) or "").strip()
     if not re.fullmatch(r"[\x21-\x7e]+", token):
         raise HomeAssistantError(f"{TOKEN_ENV_VAR} must hold a long-lived access token.")
@@ -110,6 +134,8 @@ def send(
         method="POST",
         headers={"Authorization": "Bearer " + token, "Content-Type": "application/json"},
     )
+    if host_header:
+        request.add_unredirected_header("Host", host_header)
     try:
         with (opener or _open)(request, timeout=TIMEOUT) as response:
             answer = json.loads(response.read(MAX_BYTES).decode("utf-8", "replace"))

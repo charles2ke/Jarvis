@@ -18,12 +18,18 @@ MAX_CONTACTS = 200
 _END = r"\s*[?!.]*\s*$"
 _NAME = r"(?P<name>[^\W\d_][\w'’. -]{0,39}?)"
 _ADDRESS = r"(?P<address>(?:\+|plus\s*)?\(?\d[\d\s().\-]*\d|(?:u:|@)\S+)"
+_EXPLICIT_ADDRESS = r"(?P<address>\+\(?\d[\d\s().\-]*\d|plus\s+\(?\d[\d\s().\-]*\d|(?:u:|@)\S+)"
 
 PATTERNS = (
     VERBATIM_POLITE + r"(?:add|save|set|store)\s+(?:a\s+)?(?:new\s+)?(?:signal\s+)?contact[:,]?\s+"
     + _NAME + r"(?:\s*[:,=]\s*|\s+(?:as|is|at|on|with)\s+|\s+)" + _ADDRESS + _END,
-    VERBATIM_POLITE + r"(?:add|save|store)\s+" + _NAME + r"\s+(?:as|to\s+my\s+contacts\s+(?:as|at|with))"
-    r"\s+" + _ADDRESS + r"(?:\s+(?:to|in)\s+my\s+contacts)?" + _END,
+    VERBATIM_POLITE + r"(?:add|save|set|store)\s+" + _NAME
+    + r"\s+(?:as|is|at|on|with)\s+" + _EXPLICIT_ADDRESS
+    + r"(?:\s+(?:to|in)\s+my\s+contacts)?\s*" + _END,
+    VERBATIM_POLITE + r"(?:add|save|store)\s+" + _NAME
+    + r"\s+as\s+" + _ADDRESS + r"\s+(?:to|in)\s+my\s+contacts" + _END,
+    VERBATIM_POLITE + r"(?:add|save|store)\s+" + _NAME
+    + r"\s+to\s+my\s+contacts\s+(?:as|at|with)\s+" + _ADDRESS + _END,
     VERBATIM_POLITE + r"(?:save|set|add)\s+" + _NAME + r"(?:'s|’s)\s+(?:signal\s+|phone\s+)?"
     r"(?:number|username)\s+(?:as|to|is)\s+" + _ADDRESS + _END,
     VERBATIM_POLITE + r"(?P<forget>forget|delete|remove)\s+(?:the\s+|my\s+)?contact\s+" + _NAME + _END,
