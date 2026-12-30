@@ -30,6 +30,15 @@ TIMEOUT = 15.0
 MAX_BYTES = 1_000_000
 MAX_TEXT = 300
 
+_LOCAL_NETWORKS = tuple(
+    ipaddress.ip_network(network)
+    for network in (
+        "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16",
+        "127.0.0.0/8", "169.254.0.0/16",
+        "fc00::/7", "fe80::/10", "::1/128",
+    )
+)
+
 _END = r"\s*[?!.]*\s*$"
 _THING = (
     r"(?:lights?|lamps?|bulbs?|fans?|switch(?:es)?|plugs?|sockets?|outlets?|heating|heater"
@@ -73,7 +82,9 @@ def _is_local(host: str) -> bool:
         return bool(re.fullmatch(r"[a-z][a-z0-9-]*(?:\.[a-z0-9-]+)*", host)) and (
             "." not in host or host.endswith((".local", ".lan", ".home.arpa", ".internal"))
         )
-    return address.is_private or address.is_loopback or address.is_link_local
+    if isinstance(address, ipaddress.IPv6Address) and address.ipv4_mapped is not None:
+        address = address.ipv4_mapped
+    return any(address.version == network.version and address in network for network in _LOCAL_NETWORKS)
 
 
 def _pin_http(url: str) -> tuple[str, str]:

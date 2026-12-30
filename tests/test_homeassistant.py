@@ -76,6 +76,45 @@ class SendTests(unittest.TestCase):
 
 
 class AddressTests(unittest.TestCase):
+    def test_only_local_address_ranges_are_accepted(self):
+        for address in (
+            "10.0.0.1", "172.16.0.1", "172.31.255.254", "192.168.1.5",
+            "127.0.0.1", "169.254.1.1", "::1", "fd00::1", "fe80::1",
+            "::ffff:192.168.1.5",
+        ):
+            with self.subTest(address=address):
+                self.assertTrue(homeassistant._is_local(address))
+        for address in (
+            "0.0.0.0", "172.15.255.255", "172.32.0.1", "192.0.0.1",
+            "198.18.0.1", "8.8.8.8", "::", "2001:db8::1",
+            "2002:c000:0201::1", "2001:0:4136:e378::1", "::ffff:8.8.8.8",
+        ):
+            with self.subTest(address=address):
+                self.assertFalse(homeassistant._is_local(address))
+
+    def test_http_dns_rejects_tunnels_and_mapped_public_addresses(self):
+        local = (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("192.168.1.5", 8123))
+        opener = mock.Mock()
+        for address in ("2002:c000:0201::1", "2001:0:4136:e378::1", "::ffff:8.8.8.8"):
+            record = (socket.AF_INET6, socket.SOCK_STREAM, 6, "", (address, 8123, 0, 0))
+            for records in ([record], [local, record]):
+                with self.subTest(address=address, mixed=len(records) > 1):
+                    with mock.patch.object(homeassistant.socket, "getaddrinfo", return_value=records):
+                        with self.assertRaisesRegex(HomeAssistantError, "must use https"):
+                            homeassistant.send("test", environ("http://homeassistant.local:8123"), opener)
+                    opener.assert_not_called()
+
+    def test_http_dns_accepts_and_pins_mapped_local_address(self):
+        mapped = (socket.AF_INET6, socket.SOCK_STREAM, 6, "", ("::ffff:192.168.1.5", 8123, 0, 0))
+        response = mock.MagicMock()
+        response.__enter__.return_value.read.return_value = json.dumps(SendTests.reply("done")).encode()
+        opener = mock.Mock(return_value=response)
+        with mock.patch.object(homeassistant.socket, "getaddrinfo", return_value=[mapped]):
+            homeassistant.send("test", environ("http://homeassistant.local:8123"), opener)
+        request = opener.call_args.args[0]
+        self.assertEqual(request.full_url, "http://[::ffff:c0a8:105]:8123/api/conversation/process")
+        self.assertEqual(request.get_header("Host"), "homeassistant.local:8123")
+
     def test_the_token_is_kept_off_open_networks(self):
         for url in ("http://homeassistant.local:8123", "http://192.168.1.5:8123", "http://home",
                     "http://[::1]:8123", "https://home.example.com"):
