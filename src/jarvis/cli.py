@@ -362,6 +362,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             print(style.reply(notice), flush=True)
             reminding.send_copies(notice)
     with reminding as running_ticker:
+        piped_session = bool(piped)
         while True:
             try:
                 message = piped.pop(0) if piped else input(style.prompt())
@@ -380,7 +381,14 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 continue
             print(style.reply(reply), flush=True)
             if running_ticker is not None:
+                if piped_session:
+                    # Piped sessions may outlast the bounded queue.  Waiting
+                    # only when it is full keeps screen and text output
+                    # independent while preventing silent speech drops.
+                    running_ticker.wait_for_speech_capacity()
                 running_ticker.say(reply)
+        if piped_session and running_ticker is not None:
+            running_ticker.wait_for_speech()
     print(style.reply("Goodbye."))
     return 0
 

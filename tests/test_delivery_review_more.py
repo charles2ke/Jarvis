@@ -385,6 +385,46 @@ class SharedSpeechTests(unittest.TestCase):
         self.assertEqual(spoken, ["good"])
         self.assertEqual(shown, ["(speech unavailable: no voice)"])
 
+    def test_failed_speech_display_releases_waiters(self):
+        for wait_name in ("wait_for_speech", "wait_for_speech_capacity"):
+            with self.subTest(wait=wait_name):
+                speaking, release, finished = (threading.Event() for _ in range(3))
+                errors = []
+
+                def deliver():
+                    speaking.set()
+                    release.wait(5)
+                    raise ValueError("no voice")
+
+                def show(_text):
+                    raise BrokenPipeError("screen gone")
+
+                ticker = Ticker(lambda: [], show, spoken=lambda _text: deliver)
+
+                def wait():
+                    try:
+                        getattr(ticker, wait_name)()
+                    except RuntimeError as exc:
+                        errors.append(exc)
+                    finished.set()
+
+                with mock.patch("jarvis.ticker._MAX_WAITING", 1), mock.patch("threading.excepthook"):
+                    ticker._speech_lane.thread.start()
+                    ticker.say("first")
+                    self.assertTrue(speaking.wait(2))
+                    ticker.say("second")
+                    waiter = threading.Thread(target=wait, daemon=True)
+                    waiter.start()
+                    try:
+                        self.assertFalse(finished.wait(0.05))
+                    finally:
+                        release.set()
+                    self.assertTrue(finished.wait(2))
+                    waiter.join(2)
+                    ticker._speech_lane.thread.join(2)
+                self.assertIsInstance(errors[0].__cause__, BrokenPipeError)
+                self.assertGreater(ticker._speech_lane.close(0), 0)
+
     def test_piped_replies_are_shown_and_drained_on_exit(self):
         assistant, _ = self.assistant()
         output = io.StringIO()
@@ -404,6 +444,96 @@ class SharedSpeechTests(unittest.TestCase):
             redirect_stdout(output),
         ):
             self.assertEqual(main(["--no-memory", "--speak"]), 0)
+        self.assertEqual(self.spoken, ["Reply: first", "Reply: second"])
+
+    def test_high_volume_piped_replies_do_not_exceed_the_speech_queue(self):
+        reached_capacity = threading.Event()
+        started = self.started
+
+        class FakeAssistant:
+            name = "Jarvis"
+            registry = ()
+
+            def __init__(self, *_args, **_kwargs):
+                pass
+
+            def greet(self):
+                return "Hello."
+
+            def respond(self, text):
+                if text == "line 1":
+                    started.wait(2)
+                if text == "line 2":
+                    reached_capacity.set()
+                return f"Reply: {text}"
+
+            def due_reminders(self):
+                return []
+
+            def due_briefing(self):
+                return []
+
+            def notify_desktop(self, _text):
+                return None
+
+        lines = "\n".join(f"line {number}" for number in range(250))
+        result = []
+        with (
+            mock.patch("jarvis.cli.Assistant", FakeAssistant),
+            mock.patch("jarvis.cli.speak", side_effect=self.speak),
+            mock.patch("jarvis.ticker._MAX_WAITING", 1),
+            mock.patch("jarvis.cli.sys.stdin", io.StringIO(lines)),
+            redirect_stdout(io.StringIO()),
+        ):
+            thread = threading.Thread(target=lambda: result.append(main(["--no-memory", "--speak"])))
+            thread.start()
+            try:
+                self.assertTrue(self.started.wait(2))
+                self.assertTrue(reached_capacity.wait(2))
+                self.assertTrue(thread.is_alive())
+            finally:
+                self.release.set()
+                thread.join(5)
+            self.assertFalse(thread.is_alive())
+
+        self.assertEqual(result, [0])
+        self.assertEqual(self.spoken, [f"Reply: line {number}" for number in range(250)])
+
+    def test_piped_speech_drains_past_the_normal_shutdown_grace(self):
+        assistant, _ = self.assistant()
+        result = []
+        input_finished = threading.Event()
+
+        def finish_input(_prompt):
+            input_finished.set()
+            raise EOFError
+
+        def short_grace(*args, **kwargs):
+            return Ticker(*args, grace=0.05, **kwargs)
+
+        def run():
+            result.append(main(["--no-memory", "--speak"]))
+
+        with (
+            mock.patch("jarvis.cli.Assistant", assistant),
+            mock.patch("jarvis.cli.Ticker", side_effect=short_grace),
+            mock.patch("jarvis.cli.speak", side_effect=self.speak),
+            mock.patch("jarvis.cli.sys.stdin", io.StringIO("first\nsecond\n")),
+            mock.patch("builtins.input", side_effect=finish_input),
+            redirect_stdout(io.StringIO()),
+        ):
+            thread = threading.Thread(target=run)
+            thread.start()
+            try:
+                self.assertTrue(input_finished.wait(2))
+                self.assertTrue(self.started.wait(2))
+                thread.join(0.2)
+                self.assertTrue(thread.is_alive())
+            finally:
+                self.release.set()
+                thread.join(2)
+            self.assertFalse(thread.is_alive())
+        self.assertEqual(result, [0])
         self.assertEqual(self.spoken, ["Reply: first", "Reply: second"])
 
     def test_piped_speech_uses_settings_when_each_reply_was_queued(self):

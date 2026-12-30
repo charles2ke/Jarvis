@@ -492,10 +492,12 @@ program path or argument containing spaces.
 In an open session, spoken replies and notices share one queue, so they do not
 talk over each other; slow speech does not hold up the screen. Voice settings
 are captured when each item is queued. A slow notification program or briefing
-does not hold up reminders on the screen. When you leave, Jarvis finishes a briefing
-it is preparing, but waits at most 10 seconds for desktop and spoken copies and
-says how many it left unfinished. In listen mode, Jarvis waits for queued speech
-before listening again. `--check-reminders` waits for every notification before it exits.
+does not hold up reminders on the screen. When you leave an interactive session,
+Jarvis finishes a briefing it is preparing, but waits at most 10 seconds for desktop
+and spoken copies and says how many it left unfinished. In listen mode, Jarvis waits
+for queued speech before listening again. Piped sessions wait for all queued speech
+before exiting and apply backpressure if the 200-item queue fills. `--check-reminders`
+waits for every notification before it exits.
 
 ### Questions back
 

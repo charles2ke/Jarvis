@@ -34,6 +34,7 @@ class _Lane:
         self._closing = False
         self._done = False
         self._abandoned = False
+        self._failure: Optional[BaseException] = None
         self.thread = _thread(self._run, name)
 
     def offer(self, text: Any) -> bool:
@@ -50,7 +51,21 @@ class _Lane:
         """Wait for the current queue to drain."""
 
         with self._changed:
-            self._changed.wait_for(lambda: not self._waiting and not self._busy)
+            self._changed.wait_for(lambda: self._done or (not self._waiting and not self._busy))
+            self._raise_failure()
+
+    def wait_for_capacity(self) -> None:
+        """Wait only while this bounded lane is full."""
+
+        with self._changed:
+            self._changed.wait_for(
+                lambda: len(self._waiting) < _MAX_WAITING or self._closing or self._done
+            )
+            self._raise_failure()
+
+    def _raise_failure(self) -> None:
+        if self._failure is not None:
+            raise RuntimeError("Delivery worker stopped unexpectedly.") from self._failure
 
     def close(self, deadline: float) -> int:
         """Wait until ``deadline`` at most, and return how many copies are unfinished."""
@@ -59,19 +74,29 @@ class _Lane:
             self._closing = True
             self._changed.notify_all()
             if self._changed.wait_for(lambda: self._done, max(0.0, deadline - time.monotonic())):
-                return 0
+                return len(self._waiting) + self._busy
             self._abandoned = True
             unfinished = len(self._waiting) + self._busy
             self._waiting.clear()
             return unfinished
 
     def _run(self) -> None:
+        try:
+            self._serve()
+        except BaseException as exc:
+            with self._changed:
+                self._failure = exc
+            raise
+        finally:
+            with self._changed:
+                self._done = True
+                self._changed.notify_all()
+
+    def _serve(self) -> None:
         while True:
             with self._changed:
                 self._changed.wait_for(lambda: self._waiting or self._closing)
                 if not self._waiting:
-                    self._done = True
-                    self._changed.notify_all()
                     return
                 text = self._waiting.popleft()
                 self._busy = True
@@ -80,11 +105,12 @@ class _Lane:
             except Exception as exc:  # one failed copy must not stop the next
                 problem = f"({self._error}: {exc})"
             with self._changed:
-                self._busy = False
                 abandoned = self._abandoned
-                self._changed.notify_all()
             if problem and not abandoned:
                 self._show(problem)
+            with self._changed:
+                self._busy = False
+                self._changed.notify_all()
 
 
 class Ticker:
@@ -192,6 +218,12 @@ class Ticker:
 
         if self._speech_lane is not None:
             self._speech_lane.wait()
+
+    def wait_for_speech_capacity(self) -> None:
+        """Apply backpressure only when the bounded speech queue is full."""
+
+        if self._speech_lane is not None:
+            self._speech_lane.wait_for_capacity()
 
     def __enter__(self) -> "Ticker":
         for thread in self._checkers:
