@@ -1,5 +1,7 @@
 # jarvis
 
+[![Sponsor](https://img.shields.io/badge/Sponsor-charles2ke-ea4aaa?logo=githubsponsors)](https://github.com/sponsors/charles2ke)
+
 <p align="center"><img src="site/assets/avatar.svg" width="120" height="120" alt="Jarvis's avatar: a steel-blue armoured helmet with a glowing visor and orange fins"></p>
 
 Personal AI Companion — a small, dependency-free assistant you can run from your
