@@ -134,6 +134,26 @@ class AgendaBriefingReviewTests(unittest.TestCase):
         self.assertIn("cannot work out", reply)
         self.assertNotIn("nothing today", reply)
 
+    def test_incomplete_calendar_does_not_claim_availability(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        path = Path(folder.name) / "calendar.ics"
+        path.write_text(
+            ics(event("A", ":20261228T100000", "RRULE:FREQ=HOURLY")),
+            encoding="utf-8",
+        )
+        memory = Memory(None)
+        memory.set("calendar_file", str(path))
+        jarvis = Assistant(memory=memory, now=lambda: NOW, web_search="off")
+        reply = jarvis.respond("am I free today?")
+        self.assertIn("can't tell whether you are free", reply)
+        self.assertIn("cannot work out", reply)
+        self.assertNotIn("You look free", reply)
+        jarvis.respond("remind me to eat at 6pm")
+        reply = jarvis.respond("am I free today?")
+        self.assertIn("can't tell whether you are free", reply)
+        self.assertIn("Reminder: eat", reply)
+
 
 if __name__ == "__main__":
     unittest.main()

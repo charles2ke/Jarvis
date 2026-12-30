@@ -79,6 +79,12 @@ class TimeReviewMoreTests(unittest.TestCase):
         self.assertEqual(entry["text"], "pasta")
         self.assertEqual(entry["due"], "2026-12-29T11:30:00")
 
+    def test_duration_prefix_preserves_body_timer_name(self):
+        self.jarvis.respond("set a 5 minute timer called tea")
+        entry = self.memory.get("reminders")[0]
+        self.assertEqual(entry["text"], "tea")
+        self.assertEqual(entry["due"], "2026-12-29T10:05:00")
+
     def test_for_duration_preserves_task_text(self):
         task, expression = when.split("for 10 minutes to call mum", NOW)
         self.assertEqual(task, "to call mum")
@@ -101,6 +107,18 @@ class TimeReviewMoreTests(unittest.TestCase):
         reply = self.jarvis.respond("cancel my 7:30am alarm")
         self.assertIn("Cancelled", reply)
         self.assertIsNone(self.memory.get("reminders"))
+
+    def test_hour_only_cancellation_does_not_match_half_hour_alarm(self):
+        self.jarvis.respond("set an alarm at 7:30am")
+        reply = self.jarvis.respond("cancel my 7am alarm")
+        self.assertIn("could not find", reply)
+        self.assertEqual(len(self.memory.get("reminders")), 1)
+        self.jarvis.respond("set an alarm at 7am")
+        reply = self.jarvis.respond("cancel my 7am alarm")
+        self.assertIn("Cancelled:", reply)
+        remaining = self.memory.get("reminders")
+        self.assertEqual(len(remaining), 1)
+        self.assertEqual(datetime.fromisoformat(remaining[0]["due"]).minute, 30)
 
     def test_list_removal_does_not_cancel_an_alarm(self):
         self.jarvis.respond("set an alarm at 7am")

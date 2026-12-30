@@ -544,13 +544,18 @@ def handle(match: "re.Match[str]", context: Any) -> str:
     if not lines:
         reply = f"You have nothing in your calendar {name}."
         if groups.get("free"):
-            reply = f"You look free {name}: nothing is in your calendar."
+            reply = (
+                f"I can't tell whether you are free {name}: calendar data is incomplete."
+                if problems else f"You look free {name}: nothing is in your calendar."
+            )
         return "\n".join([reply, *_problem_lines(problems)])
     if len(lines) > MAX_SHOWN:
         lines = [*lines[:MAX_SHOWN], f"... and more; I found {count} in all."]
     heading = f"Your calendar {name}:"
     if groups.get("free"):
         heading = f"You have {count} thing{'' if count == 1 else 's'} {name}:"
+        if problems:
+            heading = f"I can't tell whether you are free {name}: calendar data is incomplete.\n{heading}"
     return "\n".join([heading, *lines, *_problem_lines(problems)])
 
 

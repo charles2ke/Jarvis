@@ -326,6 +326,7 @@ NOT_SUGGESTED = frozenset(
     {
         "crisis-support",
         "signal-message",
+        "home-assistant",
         "emergency-share",
         "emergency-text",
         "emergency-call",

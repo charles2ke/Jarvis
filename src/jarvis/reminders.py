@@ -267,7 +267,7 @@ def _set(groups: Dict[str, Optional[str]], context: Any) -> str:
                     duration_text, duration_span = prefix, span
                     remaining = " ".join(parts[end:])
             if duration_span is not None:
-                time, text = duration_text, _clean(remaining)
+                time, text = duration_text, text or _clean(remaining)
                 duration_prefix = True
         if not duration_prefix and not time and _is_time(words, now):
             time = words
@@ -366,12 +366,13 @@ def _find(entries: List[Dict[str, Any]], text: str, kind: str = "") -> List[Dict
         found = set(re.findall(r"\w+", f"{entry['text']} {entry['kind']} {entry['due']:%H:%M %H}".lower()))
         hour, minute = entry["due"].hour, entry["due"].minute
         meridiem = "am" if hour < 12 else "pm"
-        clocks = (
-            f"{hour % 12 or 12}{meridiem}",
+        clocks = [
             f"{hour:02d}:{minute:02d}",
             f"{hour}:{minute:02d}",
             f"{hour % 12 or 12}:{minute:02d}{meridiem}",
-        )
+        ]
+        if minute == 0:
+            clocks.append(f"{hour % 12 or 12}{meridiem}")
         for clock in clocks:
             found.update(re.findall(r"\w+", clock.lower()))
         return found

@@ -138,6 +138,11 @@ class SuggestionTests(unittest.TestCase):
         self.assertNotIn("edit-note", [suggestion.skill for suggestion in found])
         self.assertNotIn("change note 2 to call dad", [suggestion.example for suggestion in found])
 
+    def test_home_assistant_actions_are_not_suggested(self):
+        found = tui.suggest(SKILLS, "turn off", limit=100)
+        self.assertNotIn("home-assistant", [suggestion.skill for suggestion in found])
+        self.assertNotIn("turn off the stairs light", [suggestion.example for suggestion in found])
+
     def test_examples_starting_with_the_text_come_first(self):
         found = tui.suggest(FAKE_SKILLS, "conv")
         self.assertEqual(
