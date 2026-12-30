@@ -519,8 +519,9 @@ Jarvis reads one local `.ics` file and never changes it. Say `use the calendar
 ~/my.ics` or set `JARVIS_CALENDAR`, then ask `what's on today?`, `what's on my
 calendar tomorrow?`, `what is my next meeting?` or `am I free on friday?`.
 Common repeats (daily, weekly, monthly and yearly), exceptions and time zones
-are understood; when a repeat rule is not, the answer says so. There is no
-CalDAV or online calendar.
+are understood; unsupported repeat rules, period-valued RDATEs and unfinished
+events are reported as incomplete rather than treated as complete calendar
+data. There is no CalDAV or online calendar.
 
 ### Location, contacts and phrases
 

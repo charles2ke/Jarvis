@@ -1,3 +1,4 @@
+import ipaddress
 import json
 import socket
 import threading
@@ -112,7 +113,8 @@ class AddressTests(unittest.TestCase):
         with mock.patch.object(homeassistant.socket, "getaddrinfo", return_value=[mapped]):
             homeassistant.send("test", environ("http://homeassistant.local:8123"), opener)
         request = opener.call_args.args[0]
-        self.assertEqual(request.full_url, "http://[::ffff:c0a8:105]:8123/api/conversation/process")
+        address = ipaddress.ip_address(mapped[4][0])
+        self.assertEqual(request.full_url, f"http://[{address}]:8123/api/conversation/process")
         self.assertEqual(request.get_header("Host"), "homeassistant.local:8123")
 
     def test_the_token_is_kept_off_open_networks(self):

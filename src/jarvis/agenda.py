@@ -198,7 +198,15 @@ def _entry(properties: List[Tuple[str, Dict[str, str], str]], problems: List[str
     if "RECURRENCE-ID" in values:
         entry.replaces = _local(read(*values["RECURRENCE-ID"])[0])
     for name, params, value in properties:
-        if name in ("EXDATE", "RDATE") and params.get("VALUE") != "PERIOD":
+        value_type = params.get("VALUE", "").upper()
+        if name == "RDATE" and value_type == "PERIOD":
+            note = (
+                f"'{title}' has a period-valued RDATE that I cannot work out, "
+                "so calendar data may be incomplete."
+            )
+            if note not in problems:
+                problems.append(note)
+        elif name in ("EXDATE", "RDATE"):
             moments = [read(params, item)[0] for item in value.split(",") if item.strip()]
             if name == "EXDATE":
                 entry.skipped |= {_local(moment) for moment in moments}
@@ -219,6 +227,8 @@ def parse(text: str) -> Calendar:
     for name, params, value in _properties(text):
         kind = value.strip().upper()
         if name == "BEGIN" and kind == "VEVENT":
+            if current is not None:
+                damaged += 1
             current, depth = [], 0
         elif current is None:
             continue
@@ -238,6 +248,8 @@ def parse(text: str) -> Calendar:
             depth -= 1
         elif not depth:
             current.append((name, params, value))
+    if current is not None:
+        damaged += 1
     if damaged:
         problems.append(f"{damaged} event{'' if damaged == 1 else 's'} could not be read.")
     return Calendar(entries, problems)

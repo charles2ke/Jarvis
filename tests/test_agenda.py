@@ -65,6 +65,45 @@ class ParsingTests(UtcTestCase):
         with self.assertRaises(agenda.CalendarError):
             agenda.parse("hello")
 
+    def test_period_rdates_are_reported_and_regular_rdates_are_read(self):
+        text = ics(
+            event(
+                "A",
+                ":20261201T100000",
+                "RDATE:20261202T100000",
+                "RDATE;VALUE=period:20261203T100000/20261203T110000",
+            )
+        )
+
+        found, problems = self.days(text, datetime(2026, 12, 1), 3)
+
+        self.assertEqual(found, ["12-01 10:00", "12-02 10:00"])
+        self.assertTrue(any("period-valued RDATE" in problem for problem in problems))
+
+    def test_unfinished_event_at_eof_is_counted_as_damaged(self):
+        text = (
+            "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\n"
+            "SUMMARY:A\r\nDTSTART:20261201T100000\r\nEND:VCALENDAR\r\n"
+        )
+
+        calendar = agenda.parse(text)
+
+        self.assertEqual(calendar.entries, [])
+        self.assertIn("1 event could not be read.", calendar.problems)
+
+    def test_a_new_event_does_not_silently_replace_an_unfinished_one(self):
+        text = (
+            "BEGIN:VCALENDAR\r\nVERSION:2.0\r\n"
+            "BEGIN:VEVENT\r\nSUMMARY:Lost\r\nDTSTART:20261201T100000\r\n"
+            "BEGIN:VEVENT\r\nSUMMARY:Kept\r\nDTSTART:20261202T100000\r\n"
+            "END:VEVENT\r\nEND:VCALENDAR\r\n"
+        )
+
+        calendar = agenda.parse(text)
+
+        self.assertEqual([entry.event.title for entry in calendar.entries], ["Kept"])
+        self.assertIn("1 event could not be read.", calendar.problems)
+
 
     @unittest.skipUnless(hasattr(time, "tzset"), "needs time.tzset")
     def test_a_date_at_the_edge_of_the_calendar(self):

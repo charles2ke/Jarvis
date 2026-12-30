@@ -154,6 +154,36 @@ class AgendaBriefingReviewTests(unittest.TestCase):
         self.assertIn("can't tell whether you are free", reply)
         self.assertIn("Reminder: eat", reply)
 
+    def test_unsupported_period_rdate_and_unfinished_event_prevent_free_claim(self):
+        texts = {
+            "period RDATE": ics(
+                event(
+                    "A",
+                    ":20261229T100000",
+                    "RDATE;VALUE=PERIOD:20261230T100000/20261230T110000",
+                )
+            ),
+            "unfinished VEVENT": (
+                "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\n"
+                "SUMMARY:A\r\nDTSTART:20261229T100000\r\nEND:VCALENDAR\r\n"
+            ),
+        }
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        memory = Memory(None)
+        jarvis = Assistant(memory=memory, now=lambda: NOW, web_search="off")
+
+        for label, text in texts.items():
+            with self.subTest(case=label):
+                path = Path(folder.name) / f"{label}.ics"
+                path.write_text(text, encoding="utf-8")
+                memory.set("calendar_file", str(path))
+
+                for question in ("am I free today?", "am I free tomorrow?"):
+                    reply = jarvis.respond(question)
+                    self.assertIn("can't tell whether you are free", reply)
+                    self.assertNotIn("You look free", reply)
+
 
 if __name__ == "__main__":
     unittest.main()
