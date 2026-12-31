@@ -50,7 +50,10 @@ class AgendaReviewMoreTests(unittest.TestCase):
 
         reply = assistant.respond("am I free on 0 jan?")
 
-        self.assertIn("day is out of range for month", reply)
+        # The wording of this error differs between Python versions.
+        with self.assertRaises(ValueError) as invalid:
+            datetime(2026, 1, 0)
+        self.assertIn(str(invalid.exception), reply)
 
 
 class BriefingReviewMoreTests(unittest.TestCase):
