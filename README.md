@@ -474,6 +474,10 @@ In a session, also try `set a pasta timer for 9 minutes`, `set an alarm for
 7am`, `show my reminders`, `how long is left on my timer?`, `cancel the pasta
 timer` and `snooze for 5 minutes`.
 Reminder descriptions parsed together with a time are limited to 200 characters.
+After a notice fires, `stop the timer`, `dismiss the alarm` or `turn off the
+reminder` acknowledges the latest notice of that kind without cancelling future
+entries. Setting a new entry of the same kind clears that dismissal target.
+Use `cancel` to remove a scheduled entry.
 Timer durations and relative reminders measure elapsed time across daylight-saving
 changes. Alarms and repeating reminders set to a clock time stay on local wall
 time.

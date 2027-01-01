@@ -112,6 +112,110 @@ class ReminderReviewTests(unittest.TestCase):
         self.assertEqual(entry["kind"], "alarm")
         self.assertEqual(entry["due"][11:16], "19:00")
 
+    def test_dismiss_fired_alarm_preserves_repeat_and_consumes_notice(self):
+        for action in ("stop", "dismiss", "turn  off"):
+            with self.subTest(action=action):
+                now = [TUESDAY_MORNING]
+                memory = Memory(None)
+                jarvis = Assistant(memory=memory, now=lambda: now[0], web_search="off")
+                jarvis.respond("set an alarm every day at 9am")
+                now[0] += timedelta(hours=1)
+                self.assertTrue(jarvis.due_notices())
+                before = memory.get("reminders")
+                self.assertIn("Dismissed: Alarm", jarvis.respond(f"{action} the alarm"))
+                self.assertEqual(memory.get("reminders"), before)
+                self.assertIn("nothing to snooze", jarvis.respond("snooze"))
+
+    def test_stop_fired_timer_preserves_other_running_timer(self):
+        self.say("set a tea timer for 1 minute", "set an egg timer for 5 minutes")
+        self.now += timedelta(minutes=1)
+        self.assertEqual(self.jarvis.due_notices(), ["Timer: tea."])
+        self.assertIn("Dismissed: Timer: tea", self.say("stop the timer"))
+        self.assertEqual([entry["text"] for entry in self.memory.get("reminders")], ["egg"])
+
+    def test_dismiss_older_kind_preserves_latest_for_snooze(self):
+        self.say("set a tea timer for 1 minute", "set an alarm at 8:02am")
+        self.now += timedelta(minutes=1)
+        self.assertEqual(self.jarvis.due_notices(), ["Timer: tea."])
+        self.now += timedelta(minutes=1)
+        self.assertTrue(self.jarvis.due_notices())
+        self.assertIn("Dismissed: Timer: tea", self.say("stop the timer"))
+        self.assertIn("Alarm", self.say("snooze for 5 minutes"))
+        self.assertIn("nothing to snooze", self.say("snooze"))
+
+    def test_firing_multiple_kinds_keeps_each_dismissible(self):
+        self.say("set a tea timer for 1 minute", "set an alarm at 8:01am")
+        self.now += timedelta(minutes=1)
+        self.assertEqual(len(self.jarvis.due_notices()), 2)
+        self.assertIn("Dismissed: Timer: tea", self.say("dismiss the timer"))
+        self.assertIn("Dismissed: Alarm", self.say("dismiss the alarm"))
+        self.assertIn("nothing to snooze", self.say("snooze"))
+
+    def test_snooze_consumes_only_its_notice(self):
+        self.say("set a tea timer for 1 minute", "set an alarm at 8:02am")
+        self.now += timedelta(minutes=1)
+        self.jarvis.due_notices()
+        self.now += timedelta(minutes=1)
+        self.jarvis.due_notices()
+        self.assertIn("Alarm", self.say("snooze"))
+        self.assertIn("Dismissed: Timer: tea", self.say("stop the timer"))
+        self.assertIn("Cancelled:", self.say("stop the alarm"))
+
+    def test_new_same_kind_schedule_invalidates_only_dismissal_notice(self):
+        self.say("set a tea timer for 1 minute")
+        self.now += timedelta(minutes=1)
+        self.jarvis.due_notices()
+        self.say("set an alarm at 9am")
+        self.say("set an egg timer for 5 minutes")
+        self.assertIn("Cancelled:", self.say("stop the timer"))
+        self.assertIn("Timer 'tea'", self.say("snooze"))
+
+    def test_snooze_clarification_does_not_consume_newer_same_kind_notice(self):
+        self.say("set a tea timer for 1 minute", "set an egg timer for 2 minutes")
+        self.now += timedelta(minutes=1)
+        self.jarvis.due_notices()
+        self.assertIn("morning or in the evening", self.say("snooze until 7"))
+        self.now += timedelta(minutes=1)
+        self.jarvis.due_notices()
+        self.assertIn("Timer 'tea'", self.say("evening"))
+        self.assertIn("Dismissed: Timer: egg", self.say("stop the timer"))
+        self.assertIn("nothing to snooze", self.say("snooze"))
+
+    def test_new_schedule_preserves_other_kind_notice(self):
+        self.say("set a tea timer for 1 minute", "set an alarm at 8:02am")
+        self.now += timedelta(minutes=1)
+        self.jarvis.due_notices()
+        self.now += timedelta(minutes=1)
+        self.jarvis.due_notices()
+        self.say("set an egg timer for 5 minutes")
+        self.assertIn("Dismissed: Alarm", self.say("stop the alarm"))
+        self.assertIn("Cancelled:", self.say("stop the timer"))
+
+    def test_polite_suffix_may_be_a_real_cancellation_label(self):
+        self.say("set a tea timer for 1 minute", "set a please timer for 5 minutes")
+        self.now += timedelta(minutes=1)
+        self.jarvis.due_notices()
+        self.assertIn("Cancelled:", self.say("stop the timer please"))
+        self.assertIsNone(self.memory.get("reminders"))
+        self.assertIn("Dismissed: Timer: tea", self.say("stop the timer"))
+
+    def test_explicit_and_unmatched_cancellations_remain_cancellations(self):
+        for command in ("cancel the timer", "stop the egg timer", "stop all timers", "stop timers"):
+            with self.subTest(command=command):
+                now = [TUESDAY_MORNING]
+                memory = Memory(None)
+                jarvis = Assistant(memory=memory, now=lambda: now[0], web_search="off")
+                jarvis.respond("set a tea timer for 1 minute")
+                jarvis.respond("set an egg timer for 5 minutes")
+                now[0] += timedelta(minutes=1)
+                self.assertEqual(jarvis.due_notices(), ["Timer: tea."])
+                self.assertIn("Cancelled:", jarvis.respond(command))
+                self.assertIsNone(memory.get("reminders"))
+        self.say("set a tea timer for 1 minute", "set an alarm at 9am")
+        self.now += timedelta(minutes=1)
+        self.assertTrue(self.jarvis.due_notices())
+        self.assertIn("Cancelled:", self.say("stop the alarm"))
+
     def test_snooze_until_clock_is_not_passed_with_until_prefix(self):
         self.say("set an alarm at 9am")
         self.now += timedelta(hours=1)

@@ -22,6 +22,7 @@ MAX_ITEMS = 100
 MAX_TEXT = 200
 SNOOZE = timedelta(minutes=10)
 _FIRED_KEY = "last_reminder"
+_FIRED_BY_KIND_KEY = "last_reminder_by_kind"
 _DISPLAYED_KEY = "displayed_reminders"
 _LATE = timedelta(seconds=90)
 
@@ -40,7 +41,7 @@ PATTERNS = (
     r"(?:\s+(?:on|for|in)\s+(?:my|the)\s+(?:\S+\s+)?(?P<list>timers?|alarms?))" + _END,
     # Cancelling and snoozing.
     VERBATIM_POLITE + r"(?!.*\b(?:from|off)\b.*\b(?:list|lists)\b)"
-    r"(?:cancel|delete|remove|clear|stop|turn\s+off|dismiss)\s+(?P<all>all\s+)?"
+    r"(?P<cancel_action>cancel|delete|remove|clear|stop|turn\s+off|dismiss)\s+(?P<all>all\s+)?"
     r"(?:of\s+)?(?:my\s+|the\s+)?(?P<before>(?:\S+\s+){0,4}?)" + _KINDS
     + r"(?:\s+(?P<cancel>.+?))?" + _END,
     VERBATIM_POLITE + r"(?P<snooze>snooze)(?:\s+(?:it|that|the\s+(?:alarm|reminder|timer)))?"
@@ -218,8 +219,19 @@ def fire(memory: Memory, now: datetime) -> List[str]:
         _save(memory, keep)
     except OSError as exc:  # Said now anyway; the file still has it for the next start.
         told.append(f"(I could not save that this was told: {exc.strerror or exc}.)")
+    by_kind = dict(memory.get_session(_FIRED_BY_KIND_KEY) or {})
+    for entry in due:
+        by_kind[entry["kind"]] = entry
+    memory.set_session(_FIRED_BY_KIND_KEY, by_kind)
     memory.set_session(_FIRED_KEY, due[-1])
     return told
+
+
+def _forget_notice(memory: Memory, kind: str, expected: Optional[Dict[str, Any]] = None) -> None:
+    by_kind = dict(memory.get_session(_FIRED_BY_KIND_KEY) or {})
+    if kind in by_kind and (expected is None or by_kind[kind] is expected):
+        del by_kind[kind]
+        memory.set_session(_FIRED_BY_KIND_KEY, by_kind)
 
 
 def _keeping(memory: Memory) -> str:
@@ -228,7 +240,10 @@ def _keeping(memory: Memory) -> str:
     return "I can only tell you while I am running; if I am closed, I tell you when I next start."
 
 
-def _add(memory: Memory, kind: str, text: str, moment: when.When, now: datetime) -> str:
+def _add(
+    memory: Memory, kind: str, text: str, moment: when.When, now: datetime,
+    *, new_request: bool = False,
+) -> str:
     entries = items(memory)
     if len(entries) >= MAX_ITEMS:
         return f"You already have {MAX_ITEMS} reminders. Cancel some first with 'cancel all reminders'."
@@ -246,6 +261,8 @@ def _add(memory: Memory, kind: str, text: str, moment: when.When, now: datetime)
         "repeat": moment.repeat,
     }
     _save(memory, [*entries, entry])
+    if new_request:
+        _forget_notice(memory, kind)
     if moment.repeat:
         due = (
             f"{when.describe_repeat(moment.at, moment.repeat)}, "
@@ -297,7 +314,7 @@ def _settle(kind: str, text: str, time: str, context: Any, meridiem: str = "") -
         return ask(f"{exc} When should it be?", "time")
     if moment is None:
         return ask(f"I could not read '{time[:60]}' as a time. When should it be?", "time")
-    return _add(context.memory, kind, text, moment, now)
+    return _add(context.memory, kind, text, moment, now, new_request=True)
 
 
 def _clean(text: str) -> str:
@@ -685,6 +702,7 @@ def _snooze(
     if memory.get_session(_FIRED_KEY) is last:
         memory.clear_session(_FIRED_KEY)
     kind = last["kind"] if last["kind"] in ("timer", "alarm", "reminder") else "reminder"
+    _forget_notice(memory, kind, last)
     instant = moment.instant if moment.instant is not None else when.timestamp(moment.at)
     return _add(memory, kind, last["text"], when.When(moment.at, instant=instant), now)
 
@@ -694,6 +712,21 @@ def handle(match: "re.Match[str]", context: Any) -> str:
     if groups.get("list"):
         return _list(context.memory, context.now(), groups["list"])
     if groups.get("kinds"):
+        kind = groups["kinds"].lower()
+        last = (context.memory.get_session(_FIRED_BY_KIND_KEY) or {}).get(kind)
+        if (
+            " ".join(groups.get("cancel_action", "").lower().split()) in ("stop", "dismiss", "turn off")
+            and not groups.get("all")
+            and not groups.get("before")
+            and not groups.get("cancel")
+            and kind in KINDS
+            and isinstance(last, dict)
+            and last.get("kind") == kind
+        ):
+            _forget_notice(context.memory, kind, last)
+            if context.memory.get_session(_FIRED_KEY) is last:
+                context.memory.clear_session(_FIRED_KEY)
+            return f"Dismissed: {_title(last)}."
         return _handle_cancel(groups, context)
     if groups.get("snooze"):
         return _snooze(groups.get("span") or "", context)
