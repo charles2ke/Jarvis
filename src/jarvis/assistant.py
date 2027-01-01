@@ -149,9 +149,14 @@ class Assistant:
         with self._response_lock, self._lock:
             text = self._strip_wake_name(text)
             self._private = False
+            previous = self.memory.get_session(dialogue.LAST_ROUTE_KEY)
             reply = self._follow_up(text)
             if self._private:
                 self._context.private_turns.add(len(self.history))
+            # The mark goes with the route, which may outlast this history.
+            route = self.memory.get_session(dialogue.LAST_ROUTE_KEY)
+            if route is not previous and len(self.history) in self._context.private_turns:
+                route.private = True
             # A re-routed message is remembered as the message that was answered.
             self.history.append((self._context.text, reply))
         return reply

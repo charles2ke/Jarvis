@@ -35,6 +35,47 @@ def assistant_with_follow_up(follow_up, extra_skills=(), mode="auto"):
 
 
 class PrivateFollowUpSearchTests(unittest.TestCase):
+    def test_correcting_a_private_message_keeps_it_out_of_searches(self):
+        def delegate(match, context):
+            return _continue_after("public-delegator", match, context)
+
+        private = Skill(
+            "private-note", "Note.", [r"^who invented"], lambda *_: "Noted.", private=True
+        )
+        delegator = Skill("public-delegator", "Delegate.", [r"^who invented"], delegate)
+        public = Skill("public-echo", "Echo.", [r"^who invented"], lambda *_: "Echoed.")
+        for skills in ([private, public], [delegator, private, public]):
+            for corrections in (1, 2):
+                with self.subTest(first=skills[0].name, corrections=corrections):
+                    assistant = Assistant(
+                        registry=SkillRegistry([*skills, *build_default_registry()]),
+                        memory=Memory(None),
+                        web_search="manual",
+                    )
+                    assistant.respond(QUESTION)
+                    for _ in range(corrections):
+                        self.assertEqual(
+                            assistant.respond("no, I meant public-echo"), "Echoed."
+                        )
+                    with mock.patch.object(websearch, "search") as search:
+                        assistant.respond("look it up")
+                    search.assert_not_called()
+
+    def test_correcting_keeps_privacy_when_session_memory_is_reused(self):
+        private = Skill(
+            "private-note", "Note.", [r"^who invented"], lambda *_: "Noted.", private=True
+        )
+        public = Skill("public-echo", "Echo.", [r"^who invented"], lambda *_: "Echoed.")
+        registry = SkillRegistry([private, public, *build_default_registry()])
+        memory = Memory(None)
+        Assistant(registry=registry, memory=memory).respond(QUESTION)
+        assistant = Assistant(registry=registry, memory=memory)
+        assistant.respond("why")
+        self.assertEqual(assistant.respond("no, I meant public-echo"), "Echoed.")
+        with mock.patch.object(websearch, "search") as search:
+            assistant.respond("look it up")
+        search.assert_not_called()
+
     def test_private_continue_after_uses_learned_and_stored_answers_offline(self):
         for mode in ("auto", "manual", "off"):
             for source in ("learned", "stored"):

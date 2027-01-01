@@ -131,6 +131,9 @@ def _correct_route(match: Match[str], context: SkillContext) -> str:
         return f"The '{name}' skill cannot read '{_shorten(route.text)}'.{example}"
     if name in ("why", "correct-route", "listen"):
         return f"The '{name}' skill cannot answer an earlier message."
+    if route.private:
+        # The same words again must stay out of later web searches.
+        context.private_turns.add(len(context.history))
     return context.dispatch(route.text, name)
 
 

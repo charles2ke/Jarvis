@@ -45,6 +45,7 @@ class Route:
     skill: Optional[str]
     matched: str = ""
     follow_up: bool = False
+    private: bool = False  # Never to be sent to a web search, even when re-routed.
 
 
 def ask(memory: Memory, now: datetime, skill: str, question: str, data: Dict[str, Any]) -> str:
