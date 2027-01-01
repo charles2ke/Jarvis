@@ -120,6 +120,38 @@ class ReminderReviewTests(unittest.TestCase):
         entry = self.memory.get("reminders")[0]
         self.assertEqual(entry["due"][11:16], "19:00")
 
+    def test_snooze_clarification_keeps_original_fired_entry(self):
+        for answer in ("evening", "7pm", "in 10 minutes"):
+            with self.subTest(answer=answer):
+                memory = Memory(None)
+                jarvis = Assistant(memory=memory, now=lambda: self.now, web_search="off")
+                jarvis.respond("set a tea timer for 1 minute")
+                jarvis.respond("set an egg timer for 2 minutes")
+                self.now += timedelta(minutes=1)
+                self.assertEqual(jarvis.due_notices(), ["Timer: tea."])
+                self.assertIn("morning or in the evening", jarvis.respond("snooze until 7"))
+                self.now += timedelta(minutes=1)
+                self.assertEqual(jarvis.due_notices(), ["Timer: egg."])
+                self.assertIn("Timer 'tea'", jarvis.respond(answer))
+                self.assertIn("Timer 'egg'", jarvis.respond("snooze for 5 minutes"))
+                self.assertEqual(
+                    {entry["text"] for entry in memory.get("reminders")}, {"tea", "egg"}
+                )
+
+    def test_snooze_clarification_preserves_tomorrow(self):
+        for answer, hour in (("morning", 7), ("evening", 19)):
+            with self.subTest(answer=answer):
+                memory = Memory(None)
+                jarvis = Assistant(memory=memory, now=lambda: self.now, web_search="off")
+                jarvis.respond("set a tea timer for 1 minute")
+                self.now += timedelta(minutes=1)
+                jarvis.due_notices()
+                self.assertIn("morning or in the evening", jarvis.respond("snooze until 7 tomorrow"))
+                jarvis.respond(answer)
+                due = datetime.fromisoformat(memory.get("reminders")[0]["due"])
+                self.assertEqual(due.date(), (self.now + timedelta(days=1)).date())
+                self.assertEqual(due.hour, hour)
+
     def test_cancelling_one_duplicate_removes_one_occurrence(self):
         self.say("set an alarm at 7am", "set an alarm at 7am")
         self.say("cancel alarm 1")

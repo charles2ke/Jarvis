@@ -58,6 +58,8 @@ def book(memory: Memory) -> Dict[str, Dict[str, str]]:
 def find(memory: Optional[Memory], name: str) -> Optional[signalmessenger.Recipient]:
     """The saved recipient called ``name``, or ``None``."""
 
+    if signalmessenger.is_explicit_username(name):
+        return None
     try:
         signalmessenger.parse_recipient(name)
         return None  # A number, a username or Note to Self is not a name.

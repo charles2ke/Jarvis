@@ -583,9 +583,12 @@ def _handle_cancel(groups: Dict[str, Optional[str]], context: Any) -> str:
                        shown={index: entry for index, entry in numbered})
 
 
-def _snooze(span_text: str, context: Any) -> str:
+def _snooze(
+    span_text: str, context: Any, last: Optional[Dict[str, Any]] = None, meridiem: str = ""
+) -> str:
     memory, now = context.memory, context.now()
-    last = memory.get_session(_FIRED_KEY)
+    if last is None:
+        last = memory.get_session(_FIRED_KEY)
     if not isinstance(last, dict):
         return "Nothing has gone off in this session, so there is nothing to snooze."
     instant = when.timestamp(now) + SNOOZE.total_seconds()
@@ -598,7 +601,7 @@ def _snooze(span_text: str, context: Any) -> str:
             flags=re.IGNORECASE,
         )
         try:
-            moment = when.parse(span_text, now)
+            moment = when.parse(span_text, now, meridiem)
         except when.WhenError as exc:
             if isinstance(exc, when.Ambiguous):
                 return context.ask(
@@ -606,11 +609,13 @@ def _snooze(span_text: str, context: Any) -> str:
                     SKILL,
                     slot="snooze_meridiem",
                     time=_POLITE_TAIL.sub("", span_text).strip(),
+                    last=last,
                 )
             return str(exc)
         if moment is None:
             return "I could not read that as a time. Try 'snooze for 5 minutes'."
-    memory.clear_session(_FIRED_KEY)
+    if memory.get_session(_FIRED_KEY) is last:
+        memory.clear_session(_FIRED_KEY)
     kind = last["kind"] if last["kind"] in ("timer", "alarm", "reminder") else "reminder"
     instant = moment.instant if moment.instant is not None else when.timestamp(moment.at)
     return _add(memory, kind, last["text"], when.When(moment.at, instant=instant), now)
@@ -686,14 +691,14 @@ def follow_up(text: str, data: Dict[str, Any], context: Any) -> Optional[str]:
         )
     if slot == "snooze_meridiem":
         if _MORNING.match(answer.lower()):
-            return _snooze(f"{data['time']}am", context)
+            return _snooze(data["time"], context, data["last"], "am")
         if _EVENING.match(answer.lower()):
-            return _snooze(f"{data['time']}pm", context)
+            return _snooze(data["time"], context, data["last"], "pm")
         resolved = _replace_clock(data["time"], answer, now)
         if resolved:
-            return _snooze(resolved, context)
+            return _snooze(resolved, context, data["last"])
         if when.answers(answer, now, context.is_request):
-            return _snooze(answer, context)
+            return _snooze(answer, context, data["last"])
         return None
     kind, saved, time = data["kind"], data["text"], data["time"]
     if slot == "text":

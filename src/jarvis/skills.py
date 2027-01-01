@@ -124,6 +124,7 @@ class SkillContext:
     #: The skill that produced the reply, when one handed the message on.
     answered_by: Optional[str] = None
     #: Positions in ``history`` that must never be used as a web search.
+    #: Marked as soon as a private skill is reached, including by delegation.
     private_turns: Set[int] = field(default_factory=set)
 
     def ask(self, question: str, skill: str, **data: Any) -> str:
@@ -887,9 +888,13 @@ def _continue_after(
     if direct is not None or default is None:
         context.answered_by = direct[1].name if direct is not None else ""
     if direct is not None:
+        if direct[1].private:
+            context.private_turns.add(len(context.history))
         return direct[1].handler(direct[2], context)
     if default is not None:
         return default
+    if len(context.history) in context.private_turns:
+        return FALLBACK_RESPONSE
     return answer_unknown(text, context) or FALLBACK_RESPONSE
 
 
@@ -3172,7 +3177,8 @@ _SIGNAL_ADDRESS = (
 )
 # "signal mom: on my way": a name needs the colon, so a question about signals does not fit.
 _SIGNAL_NAME = (
-    r"(?P<recipient>(?![^:\n]*\b(?:to|ratio|detection|theorem|generator|integrity"
+    r"(?P<recipient>(?!u\s*:|@|username\s+)"
+    r"(?![^:\n]*\b(?:to|ratio|detection|theorem|generator|integrity"
     r"|process(?:ing|ors?)|strength|theory|analysis|handling|handlers?|jamming"
     r"|boosters?|flares?|flow|paths?|pathways?|transduction|intelligence|noise|levels?|loss"
     r"|lights?|flags?|words?|app|messenger)\b)[^\W\d_][\w'\u2019.-]*(?:\s+[\w'\u2019.-]+){0,3})"
@@ -3180,6 +3186,7 @@ _SIGNAL_NAME = (
 _SIGNAL_SAVED = tuple(
     re.compile(
         _VERBATIM_POLITE + r"signal\s+" + prefix
+        + r"(?!u\s*:|@|username\s+)"
         + r"(?P<recipient>[^\W\d_][\w'\u2019. -]{0,39}?)\s*:(?!\d)\s*"
         r"(?P<message>(?s:.*?))\s*$",
         re.IGNORECASE,
@@ -3207,7 +3214,12 @@ def _signal_message(
         else signalmessenger.clean_message(raw_message)
     )
     try:
-        saved = contacts.find(context.memory, who) if context is not None else None
+        saved = (
+            contacts.find(context.memory, who)
+            if context is not None
+            and not signalmessenger.is_explicit_username(groups.get("recipient") or "")
+            else None
+        )
         recipient = saved or signalmessenger.parse_recipient(who)
     except signalmessenger.EmergencyServiceError as exc:
         return _signal_emergency_text(who, message, context) or str(exc)
@@ -3519,6 +3531,12 @@ def build_default_registry(memory: Optional[Memory] = None) -> SkillRegistry:
                     _VERBATIM_POLITE
                     + r"signal\s+(?:" + _SIGNAL_NOUN + r"\s+)?(?:to\s+)?" + _SIGNAL_ADDRESS
                     + _SIGNAL_TAIL,
+                    # An explicit username remains a Signal-shaped request even when
+                    # the username is malformed, so it never falls through to web search.
+                    _VERBATIM_POLITE
+                    + r"signal\s+(?:" + _SIGNAL_NOUN + r"\s+)?(?:to\s+)?"
+                    r"(?P<recipient>(?:u:|@|username\s+)[^:\n]*?)\s*:(?!\d)\s*"
+                    r"(?P<message>(?s:.*?))\s*$",
                     _VERBATIM_POLITE
                     + r"signal\s+(?:" + _SIGNAL_NOUN + r"\s+)?(?:to\s+)?" + _SIGNAL_NAME
                     + r"\s*:(?!\d)\s*(?P<message>(?s:.*?))\s*$",

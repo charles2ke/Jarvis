@@ -186,11 +186,18 @@ class Assistant:
             self.memory.set_session(dialogue.LAST_ROUTE_KEY, dialogue.Route(text, None))
             return answer_unknown(text, context) or FALLBACK_RESPONSE
         skill, match = resolved
-        self._private = skill.private
+        skill_private = skill.private
+        self._private = skill_private
+        if skill_private:
+            context.private_turns.add(len(context.history))
         if skill.name in _META_SKILLS:
             return skill.handler(match, context)
         reply = skill.handler(match, context)
         answered = skill.name if context.answered_by is None else context.answered_by or None
+        answered_skill = self.registry.get(answered) if answered is not None else None
+        self._private = self._private or skill_private or bool(
+            answered_skill and answered_skill.private
+        )
         self.memory.set_session(
             dialogue.LAST_ROUTE_KEY, dialogue.Route(text, answered, match.group(0).strip())
         )
@@ -304,7 +311,9 @@ class Assistant:
             try:
                 signalmessenger.parse_recipient(resolved[1].groupdict().get("recipient") or "")
             except signalmessenger.SignalError:
-                pass
+                recipient = resolved[1].groupdict().get("recipient") or ""
+                if signalmessenger.is_explicit_username(recipient):
+                    return resolved
             else:
                 return resolved
         if (

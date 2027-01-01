@@ -58,6 +58,7 @@ _SELF = re.compile(
 _USERNAME = re.compile(
     r"^(?:u:|@|username\s+)?(?P<name>[a-z_][a-z0-9_]{2,31}\.\d{2,9})$", re.IGNORECASE
 )
+_EXPLICIT_USERNAME = re.compile(r"^(?:u:|@|username\s+)", re.IGNORECASE)
 # Digits with the spaces, brackets, dots and dashes people write between them.
 _SEPARATORS = r"\s().\-\u2010-\u2015\u2212"
 _PHONE = re.compile(rf"^\+?[\d{_SEPARATORS}]*\d[\d{_SEPARATORS}]*$")
@@ -169,6 +170,12 @@ class Recipient:
         if self.kind == "self":
             return {"noteToSelf": True}
         return {"recipient": [self.address()]}
+
+
+def is_explicit_username(text: str) -> bool:
+    """Whether text is written as an explicit Signal username recipient."""
+
+    return bool(_EXPLICIT_USERNAME.match(re.sub(r"\s+", " ", text or "").lstrip()))
 
 
 def parse_recipient(text: str) -> Recipient:

@@ -153,6 +153,9 @@ class SignalSkillTests(unittest.TestCase):
             "signal +15551234567:7pm works": run_on,
             "text bob on signal: hi": "You have no contact called 'bob'.",
             "signal @alice: hello": "You have no contact called '@alice'.",
+            "signal u:a: hello": "You have no contact called 'u:a'.",
+            "signal @alice.42x: hello": "You have no contact called '@alice.42x'.",
+            "signal username alice: hello": "You have no contact called 'username alice'.",
             "send a signal message to 0712345678: hi": "international format",
             "signal 911 help": "Signal cannot reach short numbers such as 911.",
         }
@@ -215,6 +218,54 @@ class SignalSkillTests(unittest.TestCase):
         self.assertIn("u:alice.42", runner.call_args.args[0])
         self.assertNotIn("+15550001111", runner.call_args.args[0])
         self.assertEqual(runner.call_args.kwargs["input"], b"private message")
+
+    def test_invalid_explicit_username_never_resolves_to_a_saved_contact_or_web_search(self):
+        self.assistant.memory.set(
+            "contacts",
+            {
+                "u": {"name": "U", "address": "+15550001111"},
+                "@alice": {"name": "Alice", "address": "+15550002222"},
+                "u:alice.4": {"name": "Alice", "address": "+15550003333"},
+            },
+        )
+        os.environ[ENABLE] = "1"
+        for text in (
+            "signal u:a: private message",
+            "signal @alice: private message",
+            "signal u:alice.4: secret",
+        ):
+            with self.subTest(text=text):
+                skill, match = self.assistant._resolve_command(text)
+                self.assertEqual(skill.name, "signal-message")
+
+        assistant = Assistant(memory=Memory(None), web_search="auto")
+        assistant.memory.set(
+            "contacts",
+            {
+                "u": {"name": "U", "address": "+15550001111"},
+                "u:alice.4": {"name": "Alice", "address": "+15550003333"},
+                "username": {"name": "Username", "address": "+15550004444"},
+            },
+        )
+        os.environ[ENABLE] = "1"
+        cases = (
+            ("signal u:alice.4: secret", "u:alice.4"),
+            ("signal @alice.4: secret", "@alice.4"),
+            ("signal username alice.4: secret", "username alice.4"),
+            ("signal u:: secret", "u:"),
+            ("signal @: secret", "@"),
+            ("signal username : secret", "username"),
+        )
+        for text, recipient in cases:
+            with self.subTest(text=text):
+                with (
+                    mock.patch("subprocess.run") as run,
+                    mock.patch("jarvis.skills._web_answer", return_value=("(searched)", True)) as web,
+                ):
+                    reply = assistant.respond(text)
+                self.assertIn(f"You have no contact called '{recipient}'.", reply)
+                run.assert_not_called()
+                web.assert_not_called()
 
     def test_saved_name_fallback_still_precedes_ambiguous_signal_match(self):
         self.assistant.memory.set(
