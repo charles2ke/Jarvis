@@ -2,7 +2,7 @@ import os
 import tempfile
 import time
 import unittest
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest import mock
 
@@ -57,6 +57,16 @@ class ParsingTests(UtcTestCase):
         found, problems = self.days(text)
         self.assertEqual(found, ["12-29 09:00", "12-29 10:00", "12-29 14:00"])
         self.assertIn("Nowhere/Land", problems[0])
+
+    @unittest.skipUnless(hasattr(time, "tzset"), "needs time.tzset")
+    def test_local_conversion_preserves_fall_back_fold(self):
+        os.environ["TZ"] = "America/New_York"
+        time.tzset()
+        first = agenda._local(datetime(2026, 11, 1, 5, 15, tzinfo=timezone.utc))
+        second = agenda._local(datetime(2026, 11, 1, 6, 15, tzinfo=timezone.utc))
+        self.assertEqual(first, datetime(2026, 11, 1, 1, 15))
+        self.assertEqual(second, first)
+        self.assertEqual((first.fold, second.fold), (0, 1))
 
     def test_damaged_events_are_counted(self):
         found, problems = self.days(ics(event("A", ":soon"), event("B", ":20261229")))
@@ -252,6 +262,225 @@ class RepeatTests(UtcTestCase):
                 datetime(2026, 3, 8, 4),
                 datetime(2026, 3, 9, 3),
                 datetime(2026, 3, 10, 3),
+            ],
+        )
+        self.assertEqual(problems, [])
+
+    def test_timed_dtend_repeats_keep_elapsed_duration_across_spring_transition(self):
+        text = ics(
+            event(
+                "A",
+                ";TZID=America/New_York:20260307T013000",
+                "DTEND;TZID=America/New_York:20260307T033000",
+                "RRULE:FREQ=DAILY;COUNT=2",
+            )
+        )
+
+        found, problems = agenda.between(
+            agenda.parse(text), datetime(2026, 3, 7), datetime(2026, 3, 10)
+        )
+
+        self.assertEqual(
+            [(item.start, item.end) for item in found],
+            [
+                (datetime(2026, 3, 7, 6, 30), datetime(2026, 3, 7, 8, 30)),
+                (datetime(2026, 3, 8, 6, 30), datetime(2026, 3, 8, 8, 30)),
+            ],
+        )
+        self.assertEqual(problems, [])
+
+    @unittest.skipUnless(hasattr(time, "tzset"), "needs time.tzset")
+    def test_timed_dtend_overlap_and_end_survive_fall_back_fold(self):
+        os.environ["TZ"] = "America/New_York"
+        time.tzset()
+        text = ics(
+            event(
+                "A",
+                ";TZID=America/New_York:20261031T013000",
+                "DTEND;TZID=America/New_York:20261031T023000",
+                "RRULE:FREQ=DAILY;COUNT=2",
+            )
+        )
+        calendar = agenda.parse(text)
+
+        found, problems = agenda.between(
+            calendar, datetime(2026, 11, 1, 1, 45, fold=0),
+            datetime(2026, 11, 1, 1, 15, fold=1),
+        )
+
+        self.assertEqual(len(found), 1)
+        self.assertEqual(found[0].start, datetime(2026, 11, 1, 1, 30))
+        self.assertEqual(found[0].end, datetime(2026, 11, 1, 1, 30))
+        self.assertEqual(found[0].start.fold, 0)
+        self.assertEqual(found[0].end.fold, 1)
+        self.assertEqual(agenda.line(found[0]), "01:30–01:30 (clock goes back) A")
+        self.assertEqual(problems, [])
+        self.assertEqual(
+            agenda.between(
+                calendar, datetime(2026, 11, 1, 1, 30, fold=1),
+                datetime(2026, 11, 1, 2),
+            )[0],
+            [],
+        )
+
+    def test_timed_dtend_lookback_covers_long_elapsed_fall_repeats(self):
+        text = ics(
+            event(
+                "A",
+                ";TZID=America/New_York:20261030T003000",
+                "DTEND;TZID=America/New_York:20261102T003000",
+                "RRULE:FREQ=DAILY;COUNT=4",
+            )
+        )
+
+        found, problems = agenda.between(
+            agenda.parse(text), datetime(2026, 11, 5, 6), datetime(2026, 11, 5, 6, 15)
+        )
+
+        self.assertEqual(
+            [(item.start, item.end) for item in found],
+            [(datetime(2026, 11, 2, 5, 30), datetime(2026, 11, 5, 6, 30))],
+        )
+        self.assertEqual(problems, [])
+
+    @unittest.skipUnless(hasattr(time, "tzset"), "needs time.tzset")
+    def test_day_lines_include_an_event_ending_earlier_on_the_folded_clock(self):
+        os.environ["TZ"] = "America/New_York"
+        time.tzset()
+        text = ics(
+            event(
+                "A",
+                ";TZID=America/New_York:20261031T014500",
+                "DTEND;TZID=America/New_York:20261031T021500",
+                "RRULE:FREQ=DAILY;COUNT=2",
+            )
+        )
+
+        found, problems = agenda.between(
+            agenda.parse(text), datetime(2026, 11, 1), datetime(2026, 11, 2)
+        )
+
+        self.assertEqual(len(found), 1)
+        self.assertEqual((found[0].start.hour, found[0].start.minute, found[0].start.fold), (1, 45, 0))
+        self.assertEqual((found[0].end.hour, found[0].end.minute, found[0].end.fold), (1, 15, 1))
+        self.assertEqual(
+            agenda.day_lines(found, datetime(2026, 11, 1).date()),
+            ["01:45–01:15 (clock goes back) A"],
+        )
+        self.assertEqual(problems, [])
+
+    @unittest.skipUnless(hasattr(time, "tzset"), "needs time.tzset")
+    def test_day_lines_indicate_fall_back_when_the_end_clock_is_later(self):
+        os.environ["TZ"] = "America/New_York"
+        time.tzset()
+        text = ics(
+            event(
+                "A",
+                ";TZID=America/New_York:20261031T011500",
+                "DTEND;TZID=America/New_York:20261031T024500",
+                "RRULE:FREQ=DAILY;COUNT=2",
+            )
+        )
+
+        found, problems = agenda.between(
+            agenda.parse(text), datetime(2026, 11, 1), datetime(2026, 11, 2)
+        )
+
+        self.assertEqual(len(found), 1)
+        self.assertEqual((found[0].start.fold, found[0].end.fold), (0, 1))
+        self.assertEqual(
+            agenda.day_lines(found, datetime(2026, 11, 1).date()),
+            ["01:15–01:45 (clock goes back) A"],
+        )
+        self.assertEqual(problems, [])
+
+    @unittest.skipUnless(hasattr(time, "tzset"), "needs time.tzset")
+    def test_timed_dtend_until_uses_instants_through_the_fold(self):
+        os.environ["TZ"] = "America/New_York"
+        time.tzset()
+        text = ics(
+            event(
+                "A",
+                ";TZID=America/New_York:20261031T014500",
+                "DTEND;TZID=America/New_York:20261031T021500",
+                "RRULE:FREQ=DAILY;UNTIL=20261101T061500Z",
+            )
+        )
+
+        found, problems = agenda.between(
+            agenda.parse(text), datetime(2026, 11, 1), datetime(2026, 11, 2)
+        )
+
+        self.assertEqual(len(found), 1)
+        self.assertEqual((found[0].start.hour, found[0].start.minute, found[0].start.fold), (1, 45, 0))
+        self.assertEqual((found[0].end.hour, found[0].end.minute, found[0].end.fold), (1, 15, 1))
+        self.assertEqual(problems, [])
+
+    @unittest.skipUnless(hasattr(time, "tzset"), "needs time.tzset")
+    def test_timed_dtend_rdates_in_both_folds_remain_distinct(self):
+        os.environ["TZ"] = "America/New_York"
+        time.tzset()
+        text = ics(
+            event(
+                "A",
+                ":20261101T053000Z",
+                "DTEND:20261101T054500Z",
+                "RDATE:20261101T063000Z",
+            )
+        )
+
+        found, problems = agenda.between(
+            agenda.parse(text), datetime(2026, 11, 1), datetime(2026, 11, 2)
+        )
+
+        self.assertEqual([(item.start.fold, item.end.fold) for item in found], [(0, 0), (1, 1)])
+        self.assertEqual(problems, [])
+
+    @unittest.skipUnless(hasattr(time, "tzset"), "needs time.tzset")
+    def test_timed_dtend_exceptions_only_remove_the_matching_fold(self):
+        os.environ["TZ"] = "America/New_York"
+        time.tzset()
+        text = ics(
+            event(
+                "Excluded",
+                ":20261101T053000Z",
+                "UID:excluded",
+                "DTEND:20261101T054500Z",
+                "RDATE:20261101T063000Z",
+                "EXDATE:20261101T063000Z",
+            ),
+            event(
+                "Cancelled",
+                ":20261101T053000Z",
+                "UID:cancelled",
+                "DTEND:20261101T054500Z",
+                "RDATE:20261101T063000Z",
+            ),
+            "UID:cancelled\r\nRECURRENCE-ID:20261101T063000Z\r\nSTATUS:CANCELLED",
+        )
+
+        found, problems = agenda.between(
+            agenda.parse(text), datetime(2026, 11, 1), datetime(2026, 11, 2)
+        )
+
+        self.assertEqual({(item.title, item.start.fold) for item in found}, {("Excluded", 0), ("Cancelled", 0)})
+        self.assertEqual(problems, [])
+
+    def test_floating_and_all_day_dtend_repeats_remain_wall_based(self):
+        text = ics(
+            event("Floating", ":20260307T013000", "DTEND:20260307T033000", "RRULE:FREQ=DAILY;COUNT=2"),
+            event("Day", ";VALUE=DATE:20260307", "DTEND;VALUE=DATE:20260308", "RRULE:FREQ=DAILY;COUNT=2"),
+        )
+
+        found, problems = agenda.between(
+            agenda.parse(text), datetime(2026, 3, 8), datetime(2026, 3, 9)
+        )
+
+        self.assertEqual(
+            [(item.title, item.start, item.end) for item in found],
+            [
+                ("Day", datetime(2026, 3, 8), datetime(2026, 3, 9)),
+                ("Floating", datetime(2026, 3, 8, 1, 30), datetime(2026, 3, 8, 3, 30)),
             ],
         )
         self.assertEqual(problems, [])

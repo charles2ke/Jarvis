@@ -83,9 +83,13 @@ class _Entry:
     rule: Dict[str, str] = field(default_factory=dict)
     extra: List[datetime] = field(default_factory=list)
     skipped: Set[datetime] = field(default_factory=set)
+    skipped_instants: Set[datetime] = field(default_factory=set)
+    skipped_floating: Set[datetime] = field(default_factory=set)
     replaces: Optional[datetime] = None
+    replaces_instant: Optional[datetime] = None
     zone: Optional[tzinfo] = None
     cancelled: bool = False
+    exact_duration: Optional[timedelta] = None
 
 
 @dataclass
@@ -136,7 +140,7 @@ def _moment(value: str, zone: Optional[tzinfo]) -> Tuple[datetime, bool]:
 def _local(moment: datetime) -> datetime:
     """``moment`` on this computer's clock, without its zone."""
 
-    return moment.astimezone().replace(tzinfo=None) if moment.tzinfo else moment
+    return datetime.fromtimestamp(moment.timestamp()) if moment.tzinfo else moment
 
 
 def _duration(value: str) -> timedelta:
@@ -168,13 +172,15 @@ def _entry(properties: List[Tuple[str, Dict[str, str], str]], problems: List[str
     if "DTSTART" not in values:
         if not uid or recurrence is None or not cancelled:
             return None
-        start = _local(read(*recurrence)[0])
+        original = read(*recurrence)[0]
+        start = _local(original)
         title = _text(values.get("SUMMARY", ({}, ""))[1]) or "(no title)"
         return _Entry(
             uid=uid,
             event=Event(title, start, start),
             zone=start.tzinfo,
             replaces=start,
+            replaces_instant=original.astimezone(timezone.utc) if original.tzinfo else None,
             cancelled=True,
         )
 
@@ -198,7 +204,10 @@ def _entry(properties: List[Tuple[str, Dict[str, str], str]], problems: List[str
             part.split("=", 1) for part in values["RRULE"][1].strip().upper().split(";") if "=" in part
         )
     if "RECURRENCE-ID" in values:
-        entry.replaces = _local(read(*values["RECURRENCE-ID"])[0])
+        original = read(*values["RECURRENCE-ID"])[0]
+        entry.replaces = _local(original)
+        if original.tzinfo:
+            entry.replaces_instant = original.astimezone(timezone.utc)
     for name, params, value in properties:
         value_type = params.get("VALUE", "").upper()
         if name == "RDATE" and value_type == "PERIOD":
@@ -212,8 +221,19 @@ def _entry(properties: List[Tuple[str, Dict[str, str], str]], problems: List[str
             moments = [read(params, item)[0] for item in value.split(",") if item.strip()]
             if name == "EXDATE":
                 entry.skipped |= {_local(moment) for moment in moments}
+                entry.skipped_instants |= {
+                    moment.astimezone(timezone.utc) for moment in moments if moment.tzinfo
+                }
+                entry.skipped_floating |= {moment for moment in moments if not moment.tzinfo}
             else:
                 entry.extra += moments
+    if (
+        (entry.rule or entry.extra) and "DTEND" in values and not all_day
+        and start.tzinfo is not None and end.tzinfo is not None
+    ):
+        entry.exact_duration = max(
+            timedelta(), end.astimezone(timezone.utc) - start.astimezone(timezone.utc)
+        )
     return entry
 
 
@@ -239,7 +259,7 @@ def parse(text: str) -> Calendar:
         elif name == "END" and kind == "VEVENT":
             try:
                 entry = _entry(current, problems)
-            except (ValueError, OverflowError):
+            except (ValueError, OverflowError, OSError):
                 entry = None
             if entry is None:
                 damaged += 1
@@ -435,14 +455,22 @@ def _starts(
     try:
         count = int(rule["COUNT"]) if "COUNT" in rule else None
         last = None
+        last_instant = None
         if "UNTIL" in rule:
             moment, is_date = _moment(rule["UNTIL"], entry.zone)
-            last = _local(moment) + (timedelta(days=1, seconds=-1) if is_date else timedelta(0))
+            if entry.exact_duration is not None and not is_date:
+                last_instant = moment.astimezone(timezone.utc)
+            else:
+                last = _local(moment) + (timedelta(days=1, seconds=-1) if is_date else timedelta(0))
         from_day = None
         if from_ is not None:
-            lower = from_.astimezone(entry.zone).replace(tzinfo=None) if entry.zone else _local(from_)
             try:
-                from_day = (lower - (entry.event.end - start) - timedelta(days=1)).date()
+                if entry.exact_duration is not None:
+                    lower = (from_.astimezone(timezone.utc) - entry.exact_duration).astimezone(entry.zone)
+                else:
+                    lower = from_.astimezone(entry.zone).replace(tzinfo=None) if entry.zone else _local(from_)
+                    lower -= entry.event.end - start
+                from_day = (lower - timedelta(days=1)).date()
             except OverflowError:
                 from_day = date.min
         first_step = _step_at_or_before(rule, start.date(), from_day) if from_day else 0
@@ -454,11 +482,18 @@ def _starts(
         for day in days:
             moment = datetime.combine(day, start.time(), start.tzinfo)
             here = _local(moment)
-            if (count is not None and seen >= count) or (last and here > last) or here > until:
+            past_end = (
+                moment.astimezone(timezone.utc) > until.astimezone(timezone.utc)
+                if entry.exact_duration is not None else here > until
+            )
+            past_last = (last and here > last) or (
+                last_instant is not None and moment.astimezone(timezone.utc) > last_instant
+            )
+            if (count is not None and seen >= count) or past_last or past_end:
                 break
             seen += 1
             yield moment
-    except (ValueError, KeyError, OverflowError):
+    except (ValueError, KeyError, OverflowError, OSError):
         problems.append(note)
         yield start
     yield from entry.extra
@@ -469,6 +504,14 @@ def between(calendar_: Calendar, start: datetime, end: datetime) -> Tuple[List[E
 
     problems = list(calendar_.problems)
     replaced = {(entry.uid, entry.replaces) for entry in calendar_.entries if entry.replaces}
+    replaced_instants = {
+        (entry.uid, entry.replaces_instant) for entry in calendar_.entries
+        if entry.replaces_instant is not None
+    }
+    replaced_floating = {
+        (entry.uid, entry.replaces) for entry in calendar_.entries
+        if entry.replaces is not None and entry.replaces_instant is None
+    }
     found = []
     for entry_index, entry in enumerate(calendar_.entries):
         if entry.cancelled:
@@ -478,21 +521,41 @@ def between(calendar_: Calendar, start: datetime, end: datetime) -> Tuple[List[E
         try:
             for moment in _starts(entry, end, noted, start):
                 here = _local(moment)
-                if here in entry.skipped or (entry.replaces is None and (entry.uid, here) in replaced):
-                    continue
-                finish = _local(moment + span)
-                if here < end and (finish > start or (finish == here and here >= start)):
+                if entry.exact_duration is not None and moment.tzinfo is not None:
+                    instant = moment.astimezone(timezone.utc)
+                    if instant in entry.skipped_instants or here in entry.skipped_floating or (
+                        entry.replaces is None and (
+                            (entry.uid, instant) in replaced_instants
+                            or (entry.uid, here) in replaced_floating
+                        )
+                    ):
+                        continue
+                    end_instant = instant + entry.exact_duration
+                    finish = _local(end_instant)
+                    lower, upper = start.astimezone(timezone.utc), end.astimezone(timezone.utc)
+                    overlaps = instant < upper and (
+                        end_instant > lower or (end_instant == instant and instant >= lower)
+                    )
+                    occurrence = (instant, end_instant)
+                else:
+                    if here in entry.skipped or (entry.replaces is None and (entry.uid, here) in replaced):
+                        continue
+                    finish = _local(moment + span)
+                    overlaps = here < end and (finish > start or (finish == here and here >= start))
+                    occurrence = (here, finish)
+                if overlaps:
                     event = entry.event
                     found.append((
                         ("uid", entry.uid) if entry.uid else ("entry", entry_index),
                         Event(event.title, here, finish, event.all_day, event.place),
+                        occurrence,
                     ))
-        except (OverflowError, ValueError):
+        except (OverflowError, ValueError, OSError):
             noted.append(f"'{entry.event.title}' has a date I cannot use, so I left it out.")
         problems += [note for note in noted if note not in problems]
     unique = {}
-    for identity, event in found:
-        unique[(identity, event.start, event.end, event.title, event.place)] = event
+    for identity, event, occurrence in found:
+        unique[(identity, *occurrence, event.title, event.place)] = event
     return sorted(unique.values(), key=lambda e: (e.start.date(), not e.all_day, e.start)), problems
 
 
@@ -524,10 +587,12 @@ def line(event: Event, day: Optional[date] = None) -> str:
     start = "until " if day and event.start.date() < day else f"{event.start:%H:%M}"
     if start == "until ":
         return f"until {event.end:%H:%M} {event.title}{place}"
-    if event.end == event.start:
+    if event.end == event.start and event.end.fold == event.start.fold:
         end = ""
     elif event.end.date() == event.start.date():
         end = f"–{event.end:%H:%M}"
+        if event.end.fold > event.start.fold:
+            end += " (clock goes back)"
     else:
         end = f"–{event.end:%a %H:%M}"
     return f"{start}{end} {event.title}{place}"

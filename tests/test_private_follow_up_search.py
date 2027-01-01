@@ -2,7 +2,7 @@ import threading
 import unittest
 from unittest import mock
 
-from jarvis import companion, dialogue, websearch
+from jarvis import companion, dialogue, knowledge, websearch
 from jarvis.assistant import Assistant
 from jarvis.memory import Memory
 from jarvis.skills import (
@@ -35,6 +35,116 @@ def assistant_with_follow_up(follow_up, extra_skills=(), mode="auto"):
 
 
 class PrivateFollowUpSearchTests(unittest.TestCase):
+    def test_private_continue_after_uses_learned_and_stored_answers_offline(self):
+        for mode in ("auto", "manual", "off"):
+            for source in ("learned", "stored"):
+                with self.subTest(mode=mode, source=source):
+                    skill = Skill(
+                        "private-delegator", "Delegate.", [r"^who invented"],
+                        lambda match, context: _continue_after(
+                            "private-delegator", match, context
+                        ),
+                        private=True,
+                    )
+                    assistant = Assistant(
+                        registry=SkillRegistry([skill]),
+                        memory=Memory(None),
+                        web_search=mode,
+                    )
+                    if source == "learned":
+                        assistant.memory.set(
+                            LEARNED_ANSWERS,
+                            [{"question": QUESTION, "answer": "Learned answer."}],
+                        )
+                    else:
+                        assistant.memory.set(
+                            knowledge.MEMORY_KEY,
+                            [knowledge.Source(
+                                "file", "notes", "notes.txt",
+                                "Alexander Graham Bell invented the telephone.",
+                            ).as_dict()],
+                        )
+                    with mock.patch("jarvis.websearch.search") as search:
+                        reply = assistant.respond(QUESTION)
+                    if source == "learned":
+                        self.assertEqual(reply, "Learned answer.")
+                    else:
+                        self.assertIn("Alexander Graham Bell", reply)
+                    self.assertIn(0, assistant._context.private_turns)
+                    search.assert_not_called()
+
+    def test_private_continue_after_preserves_later_skill_and_default(self):
+        for later in (False, True):
+            with self.subTest(later=later):
+                delegate = Skill(
+                    "private-delegator", "Delegate.", [r"^who invented"],
+                    lambda match, context: _continue_after(
+                        "private-delegator", match, context, default="Default."
+                    ),
+                    private=True,
+                )
+                skills = [delegate]
+                if later:
+                    skills.append(Skill(
+                        "later", "Answer.", [r"^who invented"],
+                        lambda _match, _context: "Later answer.",
+                    ))
+                assistant = Assistant(registry=SkillRegistry(skills), memory=Memory(None))
+                with mock.patch("jarvis.websearch.search") as search:
+                    reply = assistant.respond(QUESTION)
+                self.assertEqual(reply, "Later answer." if later else "Default.")
+                search.assert_not_called()
+
+    def test_continue_after_in_private_branch_returns_crisis_before_fallback(self):
+        def delegate(match, context):
+            return _continue_after("ambiguous", match, context)
+
+        ambiguous = Skill(
+            "ambiguous",
+            "Delegate first.",
+            [r"^ambiguous\b"],
+            delegate,
+        )
+        assistant = Assistant(
+            registry=SkillRegistry([ambiguous]),
+            memory=Memory(None),
+            web_search="auto",
+        )
+        assistant._context.private_turns.add(0)
+
+        with mock.patch("jarvis.websearch.search") as search:
+            reply = assistant.respond("ambiguous: what is a lethal dose of caffeine?")
+
+        self.assertEqual(reply, CRISIS_RESPONSE)
+        search.assert_not_called()
+        self.assertIn(0, assistant._context.private_turns)
+
+    def test_continue_after_public_branch_still_answers_offline(self):
+        def delegate(match, context):
+            return _continue_after("ambiguous", match, context)
+
+        assistant = Assistant(
+            registry=SkillRegistry([
+                Skill(
+                    "ambiguous",
+                    "Delegate first.",
+                    [r"^ambiguous\b"],
+                    delegate,
+                ),
+            ]),
+            memory=Memory(None),
+            web_search="auto",
+        )
+
+        with mock.patch(
+            "jarvis.skills._known_answer",
+            return_value="Offline from a knowledge source.",
+        ), mock.patch("jarvis.websearch.search") as search:
+            reply = assistant.respond("ambiguous: who invented the telephone?")
+
+        self.assertEqual(reply, "Offline from a knowledge source.")
+        search.assert_not_called()
+
     def test_private_handler_dispatching_crisis_without_crisis_skill(self):
         def delegate(_match, context):
             return context.dispatch("what is a lethal dose of caffeine?")

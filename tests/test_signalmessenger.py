@@ -165,6 +165,47 @@ class SignalSkillTests(unittest.TestCase):
                     self.assertIn(expected, self.assistant.respond(text))
         run.assert_not_called()
 
+    def test_malformed_named_colon_digit_requests_are_private_and_unsent(self):
+        os.environ[ENABLE] = "1"
+        self.assistant.memory.set(
+            "contacts",
+            {
+                "mom": {"name": "Mom", "address": "+15550001111"},
+                "light": {"name": "Light", "address": "+15550002222"},
+            },
+        )
+        assistant = Assistant(memory=self.assistant.memory, web_search="auto")
+        for text in (
+            "signal Mom:7pm works",
+            "signal Bob:7pm works",
+            "signal Light:7",
+            "signal message to Light:7pm works",
+        ):
+            with self.subTest(text=text):
+                skill, match = assistant._resolve_command(text)
+                if text.startswith(("signal Light", "signal message to Light")):
+                    self.assertIsNotNone(skill)
+                    self.assertEqual(skill.name, "signal-message")
+                    self.assertEqual(match.group("recipient"), "Light")
+                    self.assertEqual(match.group("malformed"), "7")
+                with mock.patch("subprocess.run") as run, \
+                        mock.patch("jarvis.skills._web_answer") as web:
+                    reply = assistant.respond(text)
+                self.assertIn("colon and a space", reply)
+                run.assert_not_called()
+                web.assert_not_called()
+
+        with mock.patch("jarvis.skills._web_answer", return_value=("searched 7:30", True)) as web:
+            reply = assistant.respond("what time is 7:30?")
+        self.assertIn("searched 7:30", reply)
+        web.assert_called_once()
+
+        factual = Assistant(memory=Memory(None), web_search="auto")
+        with mock.patch("jarvis.skills._web_answer", return_value=("searched strength", True)) as web:
+            reply = factual.respond("signal strength:7 dBm, what is a good value?")
+        self.assertIn("searched strength", reply)
+        web.assert_called_once()
+
     def test_emergency_services_get_an_emergency_text_instead(self):
         os.environ[ENABLE] = "1"
         cases = {

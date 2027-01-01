@@ -898,7 +898,9 @@ def _continue_after(
     if default is not None:
         return default
     if len(context.history) in context.private_turns:
-        return FALLBACK_RESPONSE
+        if _never_search(context, text):
+            context.answered_by = "crisis-support"
+            return CRISIS_RESPONSE
     return answer_unknown(text, context) or FALLBACK_RESPONSE
 
 
@@ -3188,14 +3190,24 @@ _SIGNAL_NAME = (
     r"|lights?|flags?|words?|app|messenger)\b)[^\W\d_][\w'\u2019.-]*(?:\s+[\w'\u2019.-]+){0,3})"
 )
 _SIGNAL_SAVED = tuple(
-    re.compile(
-        _VERBATIM_POLITE + r"signal\s+" + prefix
-        + r"(?!u\s*:|@|username\s+)"
-        + r"(?P<recipient>[^\W\d_][\w'\u2019. -]{0,39}?)\s*:(?!\d)\s*"
-        r"(?P<message>(?s:.*?))\s*$",
-        re.IGNORECASE,
-    )
+    pattern
     for prefix in ("", r"(?:" + _SIGNAL_NOUN + r"\s+)?(?:to\s+)?")
+    for pattern in (
+        re.compile(
+            _VERBATIM_POLITE + r"signal\s+" + prefix
+            + r"(?!u\s*:|@|username\s+)"
+            + r"(?P<recipient>[^\W\d_][\w'\u2019. -]{0,39}?)\s*:(?!\d)\s*"
+            r"(?P<message>(?s:.*?))\s*$",
+            re.IGNORECASE,
+        ),
+        re.compile(
+            _VERBATIM_POLITE + r"signal\s+" + prefix
+            + r"(?!u\s*:|@|username\s+)"
+            + r"(?P<recipient>[^\W\d_][\w'\u2019. -]{0,39}?)\s*:"
+            r"(?P<malformed>\d)(?s:.*?)\s*$",
+            re.IGNORECASE,
+        ),
+    )
 )
 _SIGNAL_LEAD = re.compile(rf"(?:{_SIGNAL_DIGITS}|(?:u:|@)[^\s:]+)", re.IGNORECASE)
 
@@ -3209,6 +3221,12 @@ def _signal_message(
     opener: Optional[Callable[..., object]] = None,
 ) -> str:
     groups = match.groupdict()
+    if groups.get("malformed") is not None:
+        return (
+            "I could not tell exactly where the recipient ends and the message starts. "
+            "Put a colon and a space after the recipient, for example "
+            "'signal Mom: your message'."
+        )
     who = (groups.get("recipient") or "").strip()
     who = re.sub(r"[,\s]+please$", "", who, flags=re.IGNORECASE)
     raw_message = groups.get("message") or ""
@@ -3541,6 +3559,12 @@ def build_default_registry(memory: Optional[Memory] = None) -> SkillRegistry:
                     + r"signal\s+(?:" + _SIGNAL_NOUN + r"\s+)?(?:to\s+)?"
                     r"(?P<recipient>(?:u:|@|username\s+)[^:\n]*?)\s*:(?!\d)\s*"
                     r"(?P<message>(?s:.*?))\s*$",
+                    # A named recipient still needs "colon + space"; "Mom:7pm" is
+                    # malformed and must remain a private, unsent request.
+                    _VERBATIM_POLITE
+                    + r"signal\s+(?:" + _SIGNAL_NOUN + r"\s+)?(?:to\s+)?"
+                    + _SIGNAL_NAME + r"\s*:"
+                    r"(?P<malformed>\d)(?s:.*?)\s*$",
                     _VERBATIM_POLITE
                     + r"signal\s+(?:" + _SIGNAL_NOUN + r"\s+)?(?:to\s+)?" + _SIGNAL_NAME
                     + r"\s*:(?!\d)\s*(?P<message>(?s:.*?))\s*$",
