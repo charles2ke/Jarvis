@@ -171,6 +171,18 @@ class PrivateFollowUpSearchTests(unittest.TestCase):
             reply = assistant.respond("listen")
         self.assertIn("it is ", reply.lower())
 
+    def test_wake_named_listen_transcript_does_not_start_another_recording(self):
+        for transcript in ("Friday, listen", "Friday, start listening"):
+            with self.subTest(transcript=transcript):
+                assistant = assistant_with_follow_up(lambda text, _data, _ctx: text)
+                assistant.memory.set(companion.NAME_KEY, "Friday")
+                assistant.respond("ask private")
+                with mock.patch("jarvis.listen.transcribe", return_value=transcript) as transcribe:
+                    reply = assistant.respond("listen")
+                transcribe.assert_called_once()
+                self.assertIn("will not start another recording", reply)
+                self.assertEqual(assistant.respond("answer"), "answer")
+
     def test_constructor_and_remembered_names_work_for_typed_and_spoken_input(self):
         assistant = Assistant(memory=Memory(None), name="Friday", web_search="off")
         for name in ("Friday", "Edith"):

@@ -319,12 +319,13 @@ STARTERS = (
     "tell me a joke",
 )
 #: Never offered as suggestions, so a stray Tab and Enter cannot send a
-#: message, place a call, start a cloud session, use the computer or overwrite
-#: or delete what Jarvis remembers. Crisis support answers whenever it is
-#: needed, but is not something to suggest. Every skill still answers when typed.
+#: message, place a call, start a cloud session, capture audio, use the computer
+#: or overwrite or delete what Jarvis remembers. Crisis support answers whenever
+#: it is needed, but is not something to suggest. Every skill still answers when typed.
 NOT_SUGGESTED = frozenset(
     {
         "crisis-support",
+        "listen",
         "signal-message",
         "home-assistant",
         "contacts",

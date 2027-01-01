@@ -167,7 +167,11 @@ class Assistant:
 
             def follow_transcript(message: str) -> str:
                 context.dispatch = dispatch
-                return self._follow_up(self._strip_wake_name(message))
+                message = self._strip_wake_name(message)
+                transcript_skill = self._resolve(message)
+                if transcript_skill is not None and transcript_skill[0].name == "listen":
+                    return "I will not start another recording from a transcript."
+                return self._follow_up(message)
 
             context.dispatch = follow_transcript
             try:

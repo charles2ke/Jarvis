@@ -143,6 +143,12 @@ class SuggestionTests(unittest.TestCase):
         self.assertNotIn("home-assistant", [suggestion.skill for suggestion in found])
         self.assertNotIn("turn off the stairs light", [suggestion.example for suggestion in found])
 
+    def test_voice_input_is_not_suggested(self):
+        for text in ("l", "listen"):
+            with self.subTest(text=text):
+                found = tui.suggest(SKILLS, text, limit=100)
+                self.assertNotIn("listen", [suggestion.skill for suggestion in found])
+
     def test_examples_that_overwrite_settings_are_not_suggested(self):
         for text, name in (
             ("add contact", "contacts"),
