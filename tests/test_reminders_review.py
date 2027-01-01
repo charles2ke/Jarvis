@@ -45,6 +45,81 @@ class ReminderReviewTests(unittest.TestCase):
         self.assertEqual(len(entries), 1)
         self.assertEqual(entries[0]["kind"], "timer")
 
+    def test_numeric_selection_preserves_global_numbering_across_kinds(self):
+        self.say("set a pasta timer for 5 minutes")
+        self.say("set an alarm at 7am")
+        self.say("set an alarm at 8am")
+        self.say("cancel alarm 2")
+        entries = self.memory.get("reminders")
+        self.assertEqual(len(entries), 2)
+        self.assertEqual(datetime.fromisoformat(entries[1]["due"]).hour, 8)
+
+    def test_bulk_clock_label_cancels_only_matching_alarms(self):
+        self.say("set an alarm at 7am")
+        self.say("set an alarm at 7:30am")
+        self.say("set an alarm at 8am")
+        reply = self.say("cancel all 7am alarms")
+        self.assertIn("Cancelled:", reply)
+        entries = self.memory.get("reminders")
+        self.assertEqual(len(entries), 2)
+        self.assertTrue(all(datetime.fromisoformat(entry["due"]).hour != 7
+                            or datetime.fromisoformat(entry["due"]).minute != 0
+                            for entry in entries))
+
+    def test_cancel_clock_does_not_reverse_hour_and_minute(self):
+        self.say("set an alarm at 02:01")
+        reply = self.say("cancel my 01:02 alarm")
+        self.assertNotIn("Cancelled:", reply)
+        entries = self.memory.get("reminders")
+        self.assertEqual(len(entries), 1)
+        self.assertEqual(entries[0]["due"][11:16], "02:01")
+
+    def test_cancel_clock_with_label_does_not_reverse_hour_and_minute(self):
+        self.say("set an alarm called tea at 02:01")
+        self.say("set an alarm called tea at 01:02")
+        reply = self.say("cancel my tea 01:02 alarm")
+        self.assertIn("Cancelled:", reply)
+        entries = self.memory.get("reminders")
+        self.assertEqual(len(entries), 1)
+        self.assertEqual(entries[0]["due"][11:16], "02:01")
+
+    def test_exact_clock_like_label_takes_precedence_over_due_time(self):
+        self.say("set an alarm called 7am at 8pm")
+        self.say("set an alarm at 7am")
+        self.say("cancel my 7am alarm")
+        entries = self.memory.get("reminders")
+        self.assertEqual(len(entries), 1)
+        self.assertEqual(entries[0]["due"][11:16], "07:00")
+
+    def test_bulk_text_label_cancels_only_matching_timers(self):
+        self.say("set a 5 minute tea timer")
+        self.say("set a 10 minute coffee timer")
+        reply = self.say("cancel all tea timers")
+        self.assertIn("Cancelled:", reply)
+        entries = self.memory.get("reminders")
+        self.assertEqual(len(entries), 1)
+        self.assertEqual(entries[0]["text"], "coffee")
+
+    def test_snooze_ambiguous_clock_is_clarified(self):
+        self.say("set an alarm at 9am")
+        self.now += timedelta(hours=1)
+        self.assertTrue(self.jarvis.due_notices())
+        reply = self.say("snooze for 7")
+        self.assertIn("morning or in the evening", reply)
+        self.say("7pm")
+        entry = self.memory.get("reminders")[0]
+        self.assertEqual(entry["kind"], "alarm")
+        self.assertEqual(entry["due"][11:16], "19:00")
+
+    def test_snooze_until_clock_is_not_passed_with_until_prefix(self):
+        self.say("set an alarm at 9am")
+        self.now += timedelta(hours=1)
+        self.assertTrue(self.jarvis.due_notices())
+        reply = self.say("snooze until 7pm")
+        self.assertIn("Alarm", reply)
+        entry = self.memory.get("reminders")[0]
+        self.assertEqual(entry["due"][11:16], "19:00")
+
     def test_cancelling_one_duplicate_removes_one_occurrence(self):
         self.say("set an alarm at 7am", "set an alarm at 7am")
         self.say("cancel alarm 1")
@@ -57,6 +132,75 @@ class ReminderReviewTests(unittest.TestCase):
         self.say("2")
         entries = self.memory.get("reminders")
         self.assertEqual(len(entries), 1)
+
+    def test_cancel_followup_rejects_unoffered_choice_and_keeps_question(self):
+        self.say("set an alarm at 7am")
+        self.say("set an alarm at 8am")
+        self.say("set a pasta timer for 5 minutes")
+        reply = self.say("cancel my alarm")
+        self.assertIn("Which one should I cancel?", reply)
+        reply = self.say("1")
+        self.assertIn("Please choose one:", reply)
+        self.assertEqual(len(self.memory.get("reminders")), 3)
+        reply = self.say("2")
+        self.assertIn("Cancelled:", reply)
+        entries = self.memory.get("reminders")
+        self.assertEqual(len(entries), 2)
+        self.assertTrue(all(entry["kind"] == "alarm" or entry["text"] == "pasta"
+                            for entry in entries))
+
+    def test_firing_tea_keeps_egg_at_its_snapshot_position(self):
+        self.say("set a tea timer for 3 minutes")
+        self.say("set an egg timer for 5 minutes")
+        self.say("set a pasta timer for 7 minutes")
+        reply = self.say("cancel my timer")
+        self.assertIn("Which one should I cancel?", reply)
+        self.now += timedelta(minutes=3)
+        self.assertEqual(self.jarvis.due_notices(), ["Timer: tea."])
+        reply = self.say("2")
+        self.assertIn("Cancelled: Timer: egg", reply)
+        entries = self.memory.get("reminders")
+        self.assertEqual([entry["text"] for entry in entries], ["pasta"])
+
+    def test_reprompt_after_tea_fires_keeps_original_choice_numbers(self):
+        self.say("set a tea timer for 3 minutes")
+        self.say("set an egg timer for 5 minutes")
+        self.say("set a pasta timer for 7 minutes")
+        self.say("cancel my timer")
+        self.now += timedelta(minutes=3)
+        self.assertEqual(self.jarvis.due_notices(), ["Timer: tea."])
+        reply = self.say("bedtime")
+        self.assertIn("2. Timer: egg", reply)
+        self.assertIn("3. Timer: pasta", reply)
+        self.assertNotIn("1. Timer:", reply)
+
+    def test_cancel_text_followup_rejects_bedtime_when_not_offered(self):
+        self.say("set an alarm called tea at 7am")
+        self.say("set an alarm called work at 8am")
+        reply = self.say("cancel my alarm")
+        self.assertIn("Which one should I cancel?", reply)
+        entries = self.memory.get("reminders")
+        entries.append({
+            "kind": "alarm",
+            "text": "bedtime",
+            "due": "2026-12-29T22:00:00",
+            "repeat": "",
+        })
+        self.memory.set("reminders", entries)
+        reply = self.say("bedtime")
+        self.assertIn("Please choose one:", reply)
+        self.assertEqual(len(self.memory.get("reminders")), 3)
+
+    def test_cancel_text_followup_accepts_bedtime_when_offered(self):
+        self.say("set an alarm called tea at 7am")
+        self.say("set an alarm called bedtime at 10pm")
+        reply = self.say("cancel my alarm")
+        self.assertIn("Which one should I cancel?", reply)
+        reply = self.say("bedtime")
+        self.assertIn("Cancelled:", reply)
+        entries = self.memory.get("reminders")
+        self.assertEqual(len(entries), 1)
+        self.assertEqual(entries[0]["text"], "tea")
 
     def test_snooze_preserves_alarm_kind_and_text(self):
         self.say("set an alarm called tea for 9am")

@@ -210,6 +210,20 @@ class CalendarSkillTests(UtcTestCase):
         self.assertIn("no calendar file", self.jarvis.respond("use the calendar /no/such.ics"))
         self.assertIsNone(self.memory.get("calendar_file"))
 
+    def test_direct_and_followup_paths_preserve_spaces_and_backslashes(self):
+        special = self.path.parent / "my  calendar\\office.ics"
+        special.write_text(self.path.read_text(encoding="utf-8"), encoding="utf-8")
+
+        reply = self.jarvis.respond(f'  use the calendar  "{special}"  ')
+        self.assertIn(str(special), reply)
+        self.assertEqual(self.memory.get("calendar_file"), str(special))
+
+        self.memory.clear("calendar_file")
+        self.jarvis.respond("what's on today?")
+        reply = self.jarvis.respond(f'  "{special}"  ')
+        self.assertIn("09:30–10:00 Stand-up (Room 2)", reply)
+        self.assertEqual(self.memory.get("calendar_file"), str(special))
+
 
 if __name__ == "__main__":
     unittest.main()

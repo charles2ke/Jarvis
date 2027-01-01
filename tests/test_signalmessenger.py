@@ -196,6 +196,43 @@ class SignalSkillTests(unittest.TestCase):
             reply,
         )
 
+    def test_explicit_username_precedes_a_saved_name_with_the_same_text(self):
+        self.assistant.memory.set(
+            "contacts",
+            {"u": {"name": "U", "address": "+15550001111"},
+             "u:alice.42": {"name": "U", "address": "+15550002222"}},
+        )
+        os.environ[ENABLE] = "1"
+        text = "signal u:alice.42: private message"
+        skill, match = self.assistant._resolve_command(text)
+        self.assertEqual(match.group("recipient"), "u:alice.42")
+        self.assertEqual(match.group("message"), "private message")
+
+        runner = mock.Mock(return_value=completed(stdout=json.dumps(results("SUCCESS")).encode()))
+        with mock.patch("subprocess.run", runner):
+            reply = self.assistant.respond(text)
+        self.assertEqual(reply, "Sent your Signal message to alice.42.")
+        self.assertIn("u:alice.42", runner.call_args.args[0])
+        self.assertNotIn("+15550001111", runner.call_args.args[0])
+        self.assertEqual(runner.call_args.kwargs["input"], b"private message")
+
+    def test_saved_name_fallback_still_precedes_ambiguous_signal_match(self):
+        self.assistant.memory.set(
+            "contacts",
+            {
+                "mom": {"name": "Mom", "address": "+15550001111"},
+                "message to mom": {"name": "Message to Mom", "address": "+15550002222"},
+            },
+        )
+        text = "signal message to Mom: hello"
+        skill, match = self.assistant._resolve_command(text)
+        self.assertEqual(skill.name, "signal-message")
+        self.assertEqual(match.group("recipient"), "message to Mom")
+        self.assertEqual(match.group("message"), "hello")
+        reply = self.assistant.respond(text)
+        self.assertIn("Signal message for +15550002222:", reply)
+        self.assertIn("hello", reply)
+
     def test_never_sends_a_message_that_only_matched_after_normalizing(self):
         registry = self.assistant.registry
         match = registry.resolve("send 'home by 10' to +15551234567 on signal")[1]

@@ -61,7 +61,10 @@ def transcribe(
     heard = done.stdout.decode("utf-8", "replace")
     # Recognisers mark silence and noise with tags such as [BLANK_AUDIO].
     heard = re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]|\[[^\]]*\]|[\x00-\x08\x0b-\x1f\x7f-\x9f]", " ", heard)
-    return flatten(heard)[:MAX_TEXT]
+    heard = flatten(heard)
+    if len(heard) > MAX_TEXT:
+        raise ListenError(f"The transcript exceeds {MAX_TEXT} characters; nothing was sent.")
+    return heard
 
 
 def after_wake_word(heard: str, environ: Optional[Mapping[str, str]] = None) -> Optional[str]:

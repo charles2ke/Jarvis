@@ -59,6 +59,11 @@ class TimeReviewMoreTests(unittest.TestCase):
         self.assertIn("duration cannot be negative", reply)
         self.assertIsNone(self.memory.get("reminders"))
 
+    def test_negative_numeric_timer_is_not_saved(self):
+        reply = self.jarvis.respond("set a -5 minute egg timer")
+        self.assertIn("duration cannot be negative", reply.lower())
+        self.assertIsNone(self.memory.get("reminders"))
+
     def test_tomorrow_trailing_hour_is_read(self):
         with self.assertRaises(when.Ambiguous):
             when.parse("tomorrow 7", NOW)

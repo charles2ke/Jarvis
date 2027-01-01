@@ -90,16 +90,41 @@ def _is_local(host: str) -> bool:
 def _pin_http(url: str) -> tuple[str, str]:
     parts = urllib.parse.urlsplit(url)
     host = parts.hostname or ""
+    lookup_host = host
+    if "%" in host:
+        address_text, separator, zone = host.partition("%25")
+        try:
+            scoped_address = ipaddress.IPv6Address(address_text)
+        except ValueError:
+            separator = ""
+        if (
+            not separator
+            or not re.fullmatch(r"[A-Za-z0-9._~-]+", zone)
+            or not scoped_address.is_link_local
+        ):
+            raise HomeAssistantError(f"{URL_ENV_VAR} must use a valid scoped IPv6 address.")
+        lookup_host = f"{address_text}%{zone}"
     try:
-        addresses = socket.getaddrinfo(host, parts.port or 80, type=socket.SOCK_STREAM)
-        resolved = [ipaddress.ip_address(info[4][0].split("%", 1)[0]) for info in addresses]
+        addresses = socket.getaddrinfo(lookup_host, parts.port or 80, type=socket.SOCK_STREAM)
+        resolved = []
+        for info in addresses:
+            address = ipaddress.ip_address(info[4][0])
+            if isinstance(address, ipaddress.IPv6Address):
+                scope_id = info[4][3] if len(info[4]) > 3 else 0
+                scope_id = scope_id or address.scope_id
+                if address.is_link_local and not scope_id:
+                    raise ValueError("link-local IPv6 address has no scope")
+                if scope_id:
+                    address_text = address.compressed.split("%", 1)[0]
+                    address = ipaddress.IPv6Address(f"{address_text}%{scope_id}")
+            resolved.append(address)
     except (OSError, ValueError):
         raise HomeAssistantError("the local Home Assistant address could not be resolved.") from None
     if not resolved or not all(_is_local(str(address)) for address in resolved):
         raise HomeAssistantError(f"{URL_ENV_VAR} must use https:// outside your local network.")
     address = str(resolved[0])
     if ":" in address:
-        address = f"[{address}]"
+        address = f"[{address.replace('%', '%25')}]"
     if parts.port is not None:
         address += f":{parts.port}"
     return urllib.parse.urlunsplit((parts.scheme, address, parts.path, "", "")), parts.netloc
@@ -112,6 +137,17 @@ def base_url(environ: Mapping[str, str]) -> str:
     try:
         parts = urllib.parse.urlsplit(configured)
         host = parts.hostname or ""
+        local_host = host
+        if parts.scheme == "http" and "%" in host:
+            address_text, separator, zone = host.partition("%25")
+            scoped_address = ipaddress.IPv6Address(address_text)
+            if (
+                not separator
+                or not re.fullmatch(r"[A-Za-z0-9._~-]+", zone)
+                or not scoped_address.is_link_local
+            ):
+                raise ValueError("invalid scoped IPv6 address")
+            local_host = f"{address_text}%{zone}"
         valid = parts.scheme in ("http", "https") and host and parts.port != 0
     except ValueError:
         valid = False
@@ -119,7 +155,7 @@ def base_url(environ: Mapping[str, str]) -> str:
         raise HomeAssistantError(f"{URL_ENV_VAR} must be an address such as http://homeassistant.local:8123.")
     if parts.username or parts.password:
         raise HomeAssistantError(f"{URL_ENV_VAR} must not contain a user name or password.")
-    if parts.scheme == "http" and not _is_local(host):
+    if parts.scheme == "http" and not _is_local(local_host):
         raise HomeAssistantError(f"{URL_ENV_VAR} must use https:// outside your local network.")
     return configured
 
@@ -174,7 +210,9 @@ def handle(
     environ: Optional[Mapping[str, str]] = None,
     opener: Optional[Callable[..., Any]] = None,
 ) -> str:
-    text = flatten(match["command"])[:MAX_TEXT]
+    text = flatten(match["command"])
+    if len(text) > MAX_TEXT:
+        return f"Home Assistant commands can be at most {MAX_TEXT} characters; nothing was sent."
     if not flag(ENABLE_ENV_VAR, environ):
         return (
             f"I would ask Home Assistant to '{text}', but that is turned off, so nothing was sent. "

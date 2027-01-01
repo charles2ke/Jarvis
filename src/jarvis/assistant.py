@@ -6,7 +6,16 @@ import threading
 from datetime import datetime
 from typing import Callable, List, Optional
 
-from jarvis import briefing, companion, contacts, dialogue, notifications, reminders, websearch
+from jarvis import (
+    briefing,
+    companion,
+    contacts,
+    dialogue,
+    notifications,
+    reminders,
+    signalmessenger,
+    websearch,
+)
 from jarvis.memory import Memory
 from jarvis.nl import normalize
 from jarvis.skills import (
@@ -31,7 +40,14 @@ _META_SKILLS = frozenset({"why", "correct-route", "never-mind", "listen"})
 
 # Messages to other people and calls for help are never the answer to a question.
 _NEVER_AN_ANSWER = frozenset(
-    {"crisis-support", "signal-message", "emergency-call", "emergency-text", "emergency-share"}
+    {
+        "crisis-support",
+        "signal-message",
+        "emergency-numbers",
+        "emergency-call",
+        "emergency-text",
+        "emergency-share",
+    }
 )
 
 
@@ -284,6 +300,13 @@ class Assistant:
         ):
             resolved = rewritten
         signal = self.registry.get("signal-message")
+        if resolved is not None and resolved[0].name == "signal-message":
+            try:
+                signalmessenger.parse_recipient(resolved[1].groupdict().get("recipient") or "")
+            except signalmessenger.SignalError:
+                pass
+            else:
+                return resolved
         if (
             signal is not None
             and signal.handler is _signal_message

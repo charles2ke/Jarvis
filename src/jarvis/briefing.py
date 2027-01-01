@@ -183,6 +183,14 @@ def handle(match: "re.Match[str]", context: Any) -> str:
 
 
 def follow_up(text: str, data: Dict[str, Any], context: Any) -> Optional[str]:
-    if not when.answers(text, context.now(), context.is_request, "am"):
+    meridiem = "pm" if data.get("period") == "evening" else "am"
+    qualifier = re.search(
+        r"\s*,?\s*(?:but\s+)?only\s+(?:if|when)\s+(?:something|anything)\s+.*",
+        text,
+        re.IGNORECASE,
+    )
+    only_if_needed = bool(data.get("only_if_needed")) or qualifier is not None
+    time_text = text[:qualifier.start()].rstrip(" ,") if qualifier else text
+    if not when.answers(time_text, context.now(), context.is_request, meridiem):
         return None
-    return _schedule(text, bool(data.get("only_if_needed")), context, data.get("period"))
+    return _schedule(time_text, only_if_needed, context, data.get("period"))

@@ -23,7 +23,7 @@ _HOUR = (
 )
 _UNIT_SECONDS = {"s": 1, "m": 60, "h": 3600, "d": 86400, "w": 604800}
 _DURATION_PART = re.compile(
-    r"\s*(?:,|\band\b)?\s*(?P<amount>half\s+an?|an?\s+couple\s+of|an?|\d+(?:\.\d+)?"
+    r"\s*(?:,|\band\b)?\s*(?P<amount>half\s+an?|an?\s+couple\s+of|an?|-?\d+(?:\.\d+)?"
     r"|[a-z]+(?:[\s-][a-z]+)??)(?P<half>\s+and\s+a\s+half)?\s*-?\s*"
     r"(?P<unit>seconds?|secs?|s|minutes?|mins?|m|hours?|hrs?|h|days?|d|weeks?|w)(?![a-z])"
     r"(?P<half_after>\s+and\s+a\s+half)?"
@@ -113,10 +113,12 @@ def duration(text: str) -> Optional[timedelta]:
 
     key = flatten(text).lower().strip(" .!?")
     position, seconds = 0, 0.0
+    matched = False
     while position < len(key):
         part = _DURATION_PART.match(key, position)
         if part is None:
             return None
+        matched = True
         amount = part["amount"]
         if amount.startswith("half"):
             value = 0.5
@@ -124,6 +126,8 @@ def duration(text: str) -> Optional[timedelta]:
             value = 2.0
         elif amount in ("a", "an"):
             value = 1.0
+        elif amount.startswith("-"):
+            raise WhenError("A duration cannot be negative.")
         elif amount[0].isdigit():
             value = float(amount)
         else:
@@ -135,10 +139,12 @@ def duration(text: str) -> Optional[timedelta]:
             value += 0.5
         seconds += value * _UNIT_SECONDS[part["unit"][0]]
         position = part.end()
-    if not seconds:
+    if not matched:
         return None
     if seconds < 0:
         raise WhenError("A duration cannot be negative.")
+    if seconds == 0:
+        raise WhenError("A duration must be greater than zero.")
     try:
         return timedelta(seconds=seconds)
     except OverflowError:
@@ -205,6 +211,9 @@ def parse(text: str, now: datetime, meridiem: str = "") -> Optional[When]:
 
 def _parse_clock(key: str, now: datetime, meridiem: str) -> Optional[When]:
     repeat = part = weekday = ""
+    today_constraint = bool(
+        re.search(r"\bthis\s+(?:morning|afternoon|evening|night)\b", key)
+    )
     found = _REPEAT.search(key)
     if found:
         repeat = WEEKDAYS if found["weekdays"] else WEEKLY if found["weekday"] else DAILY
@@ -251,6 +260,11 @@ def _parse_clock(key: str, now: datetime, meridiem: str) -> Optional[When]:
             return None
         if told and dates.WEEKDAY_NAMES[named_day.value.weekday()].lower() != told[1]:
             raise WhenError(f"{dates.format_date(named_day.value)} is not a {told[1].capitalize()}.")
+    elif today_constraint:
+        try:
+            named_day = dates.parse_date("today", now.date())
+        except (dates.DateError, ValueError) as exc:
+            raise WhenError(str(exc)) from None
     if clock is None and named_day is None and not part and not repeat:
         return None
 
@@ -277,7 +291,7 @@ def _parse_clock(key: str, now: datetime, meridiem: str) -> Optional[When]:
     elif at <= now:
         if named_day is None:
             at += timedelta(days=1)
-        elif day == now.date() and key != "today" and named_day.relative:
+        elif day == now.date() and key != "today" and named_day.relative and not today_constraint:
             at += timedelta(days=7)  # "tuesday at 9am", said on a Tuesday afternoon.
         else:
             raise WhenError(f"{describe(at, now).capitalize()} has already passed.")

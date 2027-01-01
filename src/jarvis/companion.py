@@ -807,12 +807,16 @@ def handle_groceries(match, context) -> str:
             if recipe:
                 ingredients.extend(recipe.ingredients)
         added, skipped, full = add_groceries(memory, ingredients)
+        if added:
+            memory.set_session(LAST_LIST_KEY, "shopping")
         return _added_reply(added, skipped, full, memory, " for the dinner party menu")
     if groups.get("dish"):
         recipe = find_recipe(groups["dish"])
         if recipe is None:
             return f"I do not have a recipe for {groups['dish'].strip()} yet.\n" + list_recipes()
         added, skipped, full = add_groceries(memory, recipe.ingredients)
+        if added:
+            memory.set_session(LAST_LIST_KEY, "shopping")
         return _added_reply(added, skipped, full, memory, f" for {recipe.name}")
     if groups.get("remove"):
         items = _items_from(groups["remove"])
@@ -825,7 +829,10 @@ def handle_groceries(match, context) -> str:
         memory.set(GROCERY_KEY, kept)
         return f"Removed {', '.join(removed)}. {len(kept)} item{'s' if len(kept) != 1 else ''} left."
     if groups.get("items"):
-        return add_to_groceries(memory, groups["items"])
+        added, skipped, full = add_groceries(memory, _items_from(groups["items"]))
+        if added:
+            memory.set_session(LAST_LIST_KEY, "shopping")
+        return _added_reply(added, skipped, full, memory)
     return show_groceries(memory)
 
 

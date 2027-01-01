@@ -482,8 +482,17 @@ def day_lines(events: List[Event], day: date) -> List[str]:
     ]
 
 
+def _calendar_path_text(path: str) -> str:
+    path = path.strip()
+    while path.startswith(("\"", "'")):
+        path = path[1:].strip()
+    while path.endswith(("\"", "'")):
+        path = path[:-1].strip()
+    return os.path.abspath(os.path.expanduser(path))
+
+
 def _use(path: str, context: Any) -> str:
-    path = os.path.abspath(os.path.expanduser(flatten(path).strip("\"'")))
+    path = _calendar_path_text(path)
     try:
         found = load(path)
     except CalendarError as exc:
@@ -578,7 +587,7 @@ def _problem_lines(problems: List[str]) -> List[str]:
 def follow_up(text: str, data: Dict[str, Any], context: Any) -> Optional[str]:
     """Take the path of the calendar file, then answer the first question."""
 
-    path = flatten(text).strip("\"' ")
+    path = _calendar_path_text(text)
     if not path.lower().rstrip(".").endswith(".ics"):
         return None
     reply = _use(path.rstrip("."), context)

@@ -3,7 +3,7 @@ import subprocess
 import unittest
 from unittest import mock
 
-from jarvis import emergency
+from jarvis import companion, dialogue, emergency
 from jarvis.assistant import Assistant
 from jarvis.memory import Memory
 from jarvis.skills import _emergency_call, _emergency_share, _emergency_text
@@ -154,6 +154,22 @@ class EmergencySkillTests(unittest.TestCase):
         self.assertEqual(self.skill_for("I want to kill myself, call the police"), "crisis-support")
         self.assertNotIn("emergency", self.skill_for("emergency fund on 1800 a month of essentials"))
         self.assertNotIn("emergency", self.skill_for("what is an EPIRB?"))
+
+    def test_emergency_numbers_replace_an_open_follow_up(self):
+        self.assistant.respond("set an alarm")
+        reply = self.assistant.respond("emergency numbers in Japan")
+        self.assertIn("police 110, ambulance 119, fire 119", reply)
+
+    def test_emergency_numbers_do_not_answer_a_checklist_question(self):
+        self.assistant.respond("add emergency numbers and phone numbers to my shopping list")
+        self.assertIn("Which one do you mean?", self.assistant.respond("tick off numbers"))
+
+        reply = self.assistant.respond("emergency numbers")
+
+        self.assertIn("112", reply)
+        self.assertIn("911", reply)
+        self.assertEqual(companion.ticked_groceries(self.assistant.memory), set())
+        self.assertIsNone(self.assistant.memory.get_session(dialogue.PENDING_KEY))
 
     def test_lookup_replies(self):
         reply = self.assistant.respond("emergency numbers in Japan")

@@ -18,10 +18,12 @@ import re
 import shlex
 import shutil
 import subprocess
+import threading
 from dataclasses import dataclass
 from typing import Callable, Dict, List, Optional, Sequence, Tuple
 
 DEFAULT_TIMEOUT = 60.0
+_SPEECH_LOCK = threading.Lock()
 VOICE_ENV = "JARVIS_TTS_VOICE"
 RATE_ENV = "JARVIS_TTS_RATE"
 COMMAND_ENV = "JARVIS_TTS_COMMAND"
@@ -309,15 +311,16 @@ def speak(
         raise _no_program()
 
     try:
-        subprocess.run(
-            voice.arguments(words, settings),
-            input=None if voice.text_as_argument else words,
-            text=True,
-            capture_output=True,
-            timeout=timeout,
-            check=True,
-            env=voice.environment(settings),
-        )
+        with _SPEECH_LOCK:
+            subprocess.run(
+                voice.arguments(words, settings),
+                input=None if voice.text_as_argument else words,
+                text=True,
+                capture_output=True,
+                timeout=timeout,
+                check=True,
+                env=voice.environment(settings),
+            )
     except subprocess.TimeoutExpired as exc:
         raise SpeechError(f"'{voice.name}' took too long to speak.") from exc
     except subprocess.CalledProcessError as exc:

@@ -119,6 +119,14 @@ class AgendaBriefingReviewTests(unittest.TestCase):
         entry = memory.get("briefing")
         self.assertEqual(datetime.fromisoformat(entry["due"]).hour, 19)
 
+        memory = Memory(None)
+        jarvis = Assistant(memory=memory, now=lambda: NOW, web_search="off")
+        jarvis.respond("schedule an evening briefing")
+        jarvis.respond("7, only if something needs attention")
+        entry = memory.get("briefing")
+        self.assertEqual(datetime.fromisoformat(entry["due"]).hour, 19)
+        self.assertTrue(entry["only_if_needed"])
+
     def test_calendar_warnings_are_reported_as_needing_attention(self):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)

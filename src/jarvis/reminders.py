@@ -327,7 +327,20 @@ def _set(groups: Dict[str, Optional[str]], context: Any) -> str:
         elif lead and kind == "alarm":
             time, text = body[lead.end():], ""
     if label:
-        words = re.sub(r"-", " ", label)
+        chars = []
+        for index, char in enumerate(label):
+            if (
+                char == "-"
+                and (index == 0 or label[index - 1].isspace())
+                and index + 1 < len(label)
+                and label[index + 1].isdigit()
+            ):
+                chars.append(char)
+            elif char == "-":
+                chars.append(" ")
+            else:
+                chars.append(char)
+        words = "".join(chars)
         duration_prefix = False
         if kind == "timer" and not time:
             parts = words.strip().split()
@@ -338,8 +351,8 @@ def _set(groups: Dict[str, Optional[str]], context: Any) -> str:
                 prefix = " ".join(parts[:end])
                 try:
                     span = when.duration(prefix)
-                except when.WhenError:
-                    span = None
+                except when.WhenError as exc:
+                    return str(exc)
                 if span is not None:
                     duration_text, duration_span = prefix, span
                     remaining = " ".join(parts[end:])
@@ -437,7 +450,47 @@ def _find(entries: List[Dict[str, Any]], text: str, kind: str = "") -> List[Dict
     exact = [entry for entry in of_kind if entry["text"].lower() == key]
     if exact or not key:
         return exact
+    clock_match = re.fullmatch(
+        r"(?:(?:at|by|around|before)\s+)?(\d{1,2})(?:[:.](\d{2}))?\s*(am|pm)?",
+        key,
+        re.IGNORECASE,
+    )
+    if clock_match:
+        hour = int(clock_match[1])
+        minute = int(clock_match[2] or 0)
+        meridiem = (clock_match[3] or "").lower()
+        if minute > 59 or (meridiem and not 1 <= hour <= 12) or (not meridiem and hour > 23):
+            return []
+        if meridiem:
+            hour = hour % 12 + (12 if meridiem == "pm" else 0)
+        clocked = [
+            entry for entry in of_kind
+            if entry["due"].hour == hour and entry["due"].minute == minute
+        ]
+        if clock_match[2] is None and meridiem:
+            clocked = [entry for entry in clocked if entry["due"].minute == 0]
+        return clocked
+    embedded_clocks = list(re.finditer(
+        r"(?<![\w:.])(\d{1,2})[:.](\d{2})\s*(am|pm)?(?![\w:.])",
+        key,
+    ))
+    if len(embedded_clocks) > 1:
+        return []
+    if embedded_clocks:
+        clock = embedded_clocks[0]
+        hour, minute = int(clock[1]), int(clock[2])
+        if minute > 59 or (clock[3] and not 1 <= hour <= 12) or (not clock[3] and hour > 23):
+            return []
+        if clock[3]:
+            hour = hour % 12 + (12 if clock[3] == "pm" else 0)
+        of_kind = [
+            entry for entry in of_kind
+            if entry["due"].hour == hour and entry["due"].minute == minute
+        ]
+        key = key[:clock.start()] + key[clock.end():]
     words = set(re.findall(r"\w+", key)) - {"the", "a", "an", "my", "one", "at"}
+    if embedded_clocks and not words:
+        return of_kind
 
     def searchable(entry: Dict[str, Any]) -> set:
         found = set(re.findall(r"\w+", f"{entry['text']} {entry['kind']} {entry['due']:%H:%M %H}".lower()))
@@ -460,6 +513,20 @@ def _find(entries: List[Dict[str, Any]], text: str, kind: str = "") -> List[Dict
         and words
         <= searchable(entry)
     ]
+
+
+def _same_choice(entry: Dict[str, Any], shown: Dict[str, Any]) -> bool:
+    """Whether an entry still represents an offered choice."""
+
+    fixed = ("kind", "text", "repeat") if shown.get("repeat") else tuple(shown)
+    if not all(entry.get(field) == shown.get(field) for field in fixed):
+        return False
+    if shown.get("repeat") in ("daily", "weekdays", "weekly"):
+        if entry["due"].hour != shown["due"].hour or entry["due"].minute != shown["due"].minute:
+            return False
+        if shown["repeat"] == "weekly" and entry["due"].weekday() != shown["due"].weekday():
+            return False
+    return True
 
 
 def _cancel(memory: Memory, chosen: List[Dict[str, Any]], now: datetime, position: int = 0) -> str:
@@ -492,20 +559,20 @@ def _handle_cancel(groups: Dict[str, Optional[str]], context: Any) -> str:
     entries = items(memory)
     of_kind = [entry for entry in entries if entry["kind"] == kind]
     label = f"{groups.get('before') or ''} {groups.get('cancel') or ''}".strip()
-    if not entries or (not of_kind and not label):
+    if not entries or not of_kind:
         return f"You have no {kind}s set."
-    if groups.get("all") or (kinds.endswith("s") and not label):
+    if groups.get("all") and not label:
+        return _cancel(memory, of_kind, now) if of_kind else f"You have no {kind}s set."
+    if kinds.endswith("s") and not label:
         return _cancel(memory, of_kind, now) if of_kind else f"You have no {kind}s set."
     chosen = _find(entries, label, kind) if label else of_kind
+    if groups.get("all") or kinds.endswith("s"):
+        return _cancel(memory, chosen, now) if chosen else f"You have no matching {kind}s set."
     if len(chosen) == 1:
-        key = _clean(label).lower().lstrip("#")
-        key = re.sub(r"^(?:number|the)\s+", "", key)
-        number = int(key) if key.isdecimal() and len(key) < 4 else words_to_number(key)
-        position = number if number is not None and 1 <= number <= len(entries) else 0
-        if position and entries[position - 1]["kind"] == kind:
-            chosen = [entries[position - 1]]
-        else:
-            position = 0
+        position = next(
+            (index for index, entry in enumerate(entries, 1) if entry is chosen[0]),
+            0,
+        )
         return _cancel(memory, chosen, now, position)
     shown = chosen or of_kind or entries
     numbered = [(index, entry) for index, entry in enumerate(entries, 1)
@@ -524,9 +591,22 @@ def _snooze(span_text: str, context: Any) -> str:
     instant = when.timestamp(now) + SNOOZE.total_seconds()
     moment = when.When(when.from_timestamp(instant), instant=instant)
     if span_text:
+        span_text = re.sub(
+            r"^(?:until|by|at|for|in)\s+",
+            "",
+            _POLITE_TAIL.sub("", span_text).strip(),
+            flags=re.IGNORECASE,
+        )
         try:
-            moment = when.parse(_POLITE_TAIL.sub("", span_text), now)
+            moment = when.parse(span_text, now)
         except when.WhenError as exc:
+            if isinstance(exc, when.Ambiguous):
+                return context.ask(
+                    str(exc),
+                    SKILL,
+                    slot="snooze_meridiem",
+                    time=_POLITE_TAIL.sub("", span_text).strip(),
+                )
             return str(exc)
         if moment is None:
             return "I could not read that as a time. Try 'snooze for 5 minutes'."
@@ -569,28 +649,52 @@ def follow_up(text: str, data: Dict[str, Any], context: Any) -> Optional[str]:
         entries = items(context.memory)
         key = re.sub(r"^(?:number\s+|#)", "", answer.lower())
         number = int(key) if key.isdecimal() and len(key) < 4 else words_to_number(key)
+        if number is None and context.is_request(answer):
+            return None
         if number is None:
             chosen = _find(entries, answer)
         elif number in data["shown"]:  # The list may have moved on since the question.
             shown = data["shown"][number]
-            candidate = entries[number - 1] if 1 <= number <= len(entries) else None
             # A repeating one that went off in the meantime has only moved on.
-            fixed = ("kind", "text", "repeat") if shown.get("repeat") else tuple(shown)
-            alike = [e for e in entries if all(e.get(key) == shown.get(key) for key in fixed)]
-            if shown.get("repeat") in ("daily", "weekdays", "weekly"):
-                alike = [
-                    entry for entry in alike
-                    if entry["due"].hour == shown["due"].hour
-                    and entry["due"].minute == shown["due"].minute
-                    and (shown["repeat"] != "weekly" or entry["due"].weekday() == shown["due"].weekday())
-                ]
-            chosen = [candidate] if candidate in alike else ([e for e in alike if e == shown] or alike)[:1]
+            alike = [entry for entry in entries if _same_choice(entry, shown)]
+            candidate = entries[number - 1] if 1 <= number <= len(entries) else None
+            chosen = [candidate] if candidate is not None and _same_choice(candidate, shown) else alike[:1]
             if not chosen:
                 return "That one has just gone off, so there is nothing to cancel."
         else:
             chosen = []
+        if number is None:
+            shown_entries = list(data["shown"].values())
+            chosen = [
+                entry for entry in chosen
+                if any(_same_choice(entry, shown) for shown in shown_entries)
+            ]
         position = next((index for index, entry in enumerate(entries, 1) if entry is chosen[0]), 0) if len(chosen) == 1 else 0
-        return _cancel(context.memory, chosen, now, position) if len(chosen) == 1 else None
+        if len(chosen) == 1:
+            return _cancel(context.memory, chosen, now, position)
+        numbered = []
+        for index, shown in data["shown"].items():
+            matched = [entry for entry in entries if _same_choice(entry, shown)]
+            if matched:
+                numbered.append((index, matched[0]))
+        lines = "\n".join(f"{index}. {describe(entry, now)}" for index, entry in numbered)
+        return context.ask(
+            f"Please choose one:\n{lines}",
+            SKILL,
+            slot="cancel",
+            shown=data["shown"],
+        )
+    if slot == "snooze_meridiem":
+        if _MORNING.match(answer.lower()):
+            return _snooze(f"{data['time']}am", context)
+        if _EVENING.match(answer.lower()):
+            return _snooze(f"{data['time']}pm", context)
+        resolved = _replace_clock(data["time"], answer, now)
+        if resolved:
+            return _snooze(resolved, context)
+        if when.answers(answer, now, context.is_request):
+            return _snooze(answer, context)
+        return None
     kind, saved, time = data["kind"], data["text"], data["time"]
     if slot == "text":
         if not re.match(r"^\s*to\s", text, re.IGNORECASE) and context.is_request(text):

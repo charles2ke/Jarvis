@@ -580,6 +580,20 @@ class ListenTests(EverydayTestCase):
         with self.assertRaises(listen.ListenError):
             listen.transcribe(environ, self.heard("", code=2))
 
+    def test_overlength_transcript_is_not_dispatched(self):
+        environ = {"JARVIS_STT_ENABLED": "1", "JARVIS_STT_COMMAND": "hear"}
+        self.assertEqual(
+            listen.transcribe(environ, self.heard("x" * listen.MAX_TEXT)),
+            "x" * listen.MAX_TEXT,
+        )
+        context = SimpleNamespace(notify=None, dispatch=mock.Mock())
+        match = mock.Mock()
+        reply = listen.handle(
+            match, context, environ, self.heard("signal Mom: " + "x" * listen.MAX_TEXT)
+        )
+        self.assertIn("exceeds", reply)
+        context.dispatch.assert_not_called()
+
     def test_windows_quoted_recognizer_path(self):
         command = r'"C:\Program Files\STT\hear.exe" --once'
         environ = {"JARVIS_STT_ENABLED": "1", "JARVIS_STT_COMMAND": command}

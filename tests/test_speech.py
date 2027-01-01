@@ -1,4 +1,5 @@
 import io
+import threading
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from unittest import mock
@@ -18,6 +19,45 @@ from jarvis.speech import (
 
 
 class SpeechTests(unittest.TestCase):
+    def test_speak_calls_are_serialized(self):
+        voice = Voice("espeak", ("espeak",))
+        first_started = threading.Event()
+        second_started = threading.Event()
+        release = threading.Event()
+        active = 0
+        overlap = False
+
+        def run(args, **_kwargs):
+            nonlocal active, overlap
+            active += 1
+            overlap |= active > 1
+            if args[-1] == "first":
+                first_started.set()
+            else:
+                second_started.set()
+            release.wait(2)
+            active -= 1
+
+        with mock.patch("jarvis.speech.available_voice", return_value=voice), mock.patch(
+            "subprocess.run", side_effect=run
+        ):
+            first = threading.Thread(target=speak, args=("first",))
+            second = threading.Thread(target=speak, args=("second",))
+            first.start()
+            self.assertTrue(first_started.wait(2))
+            second.start()
+            try:
+                self.assertFalse(second_started.wait(0.05))
+            finally:
+                release.set()
+            first.join(2)
+            second.join(2)
+
+        self.assertFalse(first.is_alive())
+        self.assertFalse(second.is_alive())
+        self.assertTrue(second_started.is_set())
+        self.assertFalse(overlap)
+
     def test_available_voice_prefers_environment_command(self):
         with mock.patch.dict("os.environ", {"JARVIS_TTS_COMMAND": "mytts --slow"}):
             voice = available_voice()

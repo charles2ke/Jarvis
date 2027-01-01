@@ -297,6 +297,66 @@ class FoodTests(unittest.TestCase):
         self.assistant.respond("clear my grocery list")
         self.assertEqual(companion.grocery_list(self.assistant.memory), [])
 
+    def test_successful_grocery_additions_set_shopping_as_active(self):
+        self.assistant.respond("make a camping list")
+        self.assistant.respond("add tent to my camping list")
+
+        self.assistant.respond("add eggs to my grocery list")
+        self.assertEqual(
+            self.assistant.memory.get_session(companion.LAST_LIST_KEY),
+            "shopping",
+        )
+
+        self.assistant.respond("make a camping list")
+        self.assistant.respond("add oranges to my grocery list")
+        self.assertEqual(
+            self.assistant.memory.get_session(companion.LAST_LIST_KEY),
+            "shopping",
+        )
+
+        self.assistant.respond("turn the pancakes recipe into a grocery list")
+        self.assertEqual(
+            self.assistant.memory.get_session(companion.LAST_LIST_KEY),
+            "shopping",
+        )
+
+        self.assistant.respond("make a camping list")
+        self.assistant.memory.set_session(companion.MENU_SESSION_KEY, ["pancakes"])
+        self.assistant.respond("clear my grocery list")
+        self.assistant.respond("add the menu to my grocery list")
+        self.assertEqual(
+            self.assistant.memory.get_session(companion.LAST_LIST_KEY),
+            "shopping",
+        )
+
+    def test_following_bare_add_goes_to_shopping(self):
+        self.assistant.respond("add call mum to my to-do list")
+        self.assistant.respond("put milk on the shopping list")
+        self.assistant.respond("add bread to the list")
+        self.assertIn("bread", companion.grocery_list(self.assistant.memory))
+
+    def test_grocery_failure_paths_do_not_change_active_list(self):
+        self.assistant.respond("make a camping list")
+        self.assistant.respond("add tent to my camping list")
+
+        self.assistant.respond("clear my grocery list")
+        self.assertEqual(
+            self.assistant.memory.get_session(companion.LAST_LIST_KEY),
+            "camping",
+        )
+
+        self.assistant.respond("turn the unicorn stew recipe into a grocery list")
+        self.assertEqual(
+            self.assistant.memory.get_session(companion.LAST_LIST_KEY),
+            "camping",
+        )
+
+        self.assistant.respond("add the menu to my grocery list")
+        self.assertEqual(
+            self.assistant.memory.get_session(companion.LAST_LIST_KEY),
+            "camping",
+        )
+
     def test_recipes(self):
         self.assertIn("arborio rice", self.assistant.respond("recipe for mushroom risotto"))
         self.assertIn("Fluffy pancakes", self.assistant.respond("how do I make pancakes?"))
