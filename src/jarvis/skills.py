@@ -3187,7 +3187,7 @@ _SIGNAL_NAME = (
     r"(?![^:\n]*\b(?:to|ratio|detection|theorem|generator|integrity"
     r"|process(?:ing|ors?)|strength|theory|analysis|handling|handlers?|jamming"
     r"|boosters?|flares?|flow|paths?|pathways?|transduction|intelligence|noise|levels?|loss"
-    r"|lights?|flags?|words?|app|messenger)\b)[^\W\d_][\w'\u2019.-]*(?:\s+[\w'\u2019.-]+){0,3})"
+    r"|lights?|flags?|words?|quality|app|messenger)\b)[^\W\d_][\w'\u2019.-]*(?:\s+[\w'\u2019.-]+){0,3})"
 )
 _SIGNAL_SAVED = tuple(
     pattern
@@ -3555,6 +3555,10 @@ def build_default_registry(memory: Optional[Memory] = None) -> SkillRegistry:
                     + _SIGNAL_TAIL,
                     # An explicit username remains a Signal-shaped request even when
                     # the username is malformed, so it never falls through to web search.
+                    _VERBATIM_POLITE
+                    + r"signal\s+(?:" + _SIGNAL_NOUN + r"\s+)?(?:to\s+)?"
+                    r"(?P<recipient>(?:u:|@|username\s+)[^:\n]*?)\s*:"
+                    r"(?P<malformed>\d)(?s:.*?)\s*$",
                     _VERBATIM_POLITE
                     + r"signal\s+(?:" + _SIGNAL_NOUN + r"\s+)?(?:to\s+)?"
                     r"(?P<recipient>(?:u:|@|username\s+)[^:\n]*?)\s*:(?!\d)\s*"

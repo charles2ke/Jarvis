@@ -206,6 +206,32 @@ class SignalSkillTests(unittest.TestCase):
         self.assertIn("searched strength", reply)
         web.assert_called_once()
 
+    def test_malformed_explicit_colon_digit_requests_are_private_and_unsent(self):
+        os.environ[ENABLE] = "1"
+        for recipient in ("@", "u:", "@alice", "u:a", "username alice", "@alice.42"):
+            for prefix in ("signal ", "signal message to ", "please signal "):
+                with self.subTest(recipient=recipient, prefix=prefix):
+                    assistant = Assistant(memory=Memory(None), web_search="auto")
+                    with mock.patch("jarvis.signalmessenger.send") as send, \
+                            mock.patch("jarvis.websearch.search") as search:
+                        reply = assistant.respond(f"{prefix}{recipient}:7pm works?")
+                        assistant.respond("look it up")
+                    self.assertIn("colon and a space", reply)
+                    self.assertIn(0, assistant._context.private_turns)
+                    send.assert_not_called()
+                    search.assert_not_called()
+
+    def test_signal_quality_question_is_not_an_unsaved_recipient(self):
+        assistant = Assistant(memory=Memory(None), web_search="auto")
+        with mock.patch("jarvis.skills._web_answer", return_value=("searched quality", True)) as web:
+            reply = assistant.respond("signal quality: what affects it?")
+        self.assertIn("searched quality", reply)
+        web.assert_called_once()
+        assistant.respond("add contact Quality +15551234567")
+        with mock.patch("jarvis.signalmessenger.send", return_value="Sent.") as send:
+            self.assertEqual(assistant.respond("signal Quality: hi"), "Sent.")
+        self.assertEqual(send.call_args.args[1], "hi")
+
     def test_emergency_services_get_an_emergency_text_instead(self):
         os.environ[ENABLE] = "1"
         cases = {

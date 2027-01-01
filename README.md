@@ -473,6 +473,8 @@ jarvis "remind me to take the bins out every monday at 7pm"
 In a session, also try `set a pasta timer for 9 minutes`, `set an alarm for
 7am`, `show my reminders`, `how long is left on my timer?`, `cancel the pasta
 timer` and `snooze for 5 minutes`.
+For a bare timer amount such as `set a timer for 13`, Jarvis asks whether
+you mean seconds, minutes or hours before saving it.
 Reminder descriptions parsed together with a time are limited to 200 characters.
 After a notice fires, `stop the timer`, `dismiss the alarm` or `turn off the
 reminder` acknowledges the latest notice of that kind without cancelling future

@@ -296,19 +296,19 @@ def _settle(kind: str, text: str, time: str, context: Any, meridiem: str = "") -
         return ask("What should I remind you about?", "text")
     if not time:
         return ask("For how long?" if kind == "timer" else "For when?", "time")
+    amount = _bare_amount(_ANSWER_LEAD.sub("", time)) if kind == "timer" else ""
+    if amount:
+        return context.ask(
+            f"What unit should I use for {amount}?",
+            SKILL,
+            slot="timer_unit",
+            kind=kind,
+            text=text,
+            amount=amount,
+        )
     try:
         moment = when.parse(time, now, meridiem)
     except when.Ambiguous as exc:
-        amount = _bare_amount(time) if kind == "timer" else ""
-        if amount:
-            return context.ask(
-                f"What unit should I use for {amount}?",
-                SKILL,
-                slot="timer_unit",
-                kind=kind,
-                text=text,
-                amount=amount,
-            )
         return ask(str(exc), "meridiem")
     except when.WhenError as exc:
         return ask(f"{exc} When should it be?", "time")

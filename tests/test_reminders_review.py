@@ -416,17 +416,23 @@ class ReminderReviewTests(unittest.TestCase):
         self.assertEqual(entry["due"][11:16], "07:30")
 
     def test_bare_timer_amount_asks_for_a_duration_unit(self):
-        for amount in ("5", "five"):
-            with self.subTest(amount=amount):
-                memory = Memory(None)
-                jarvis = Assistant(memory=memory, now=lambda: self.now, web_search="off")
-                self.assertIn("For how long?", jarvis.respond("set a timer"))
-                reply = jarvis.respond(amount)
-                self.assertIn("unit", reply.lower())
-                jarvis.respond("minutes")
-                entry = memory.get("reminders")[0]
-                self.assertEqual(entry["kind"], "timer")
-                self.assertEqual(entry["due"], "2026-12-29T08:05:00")
+        for amount, minutes in (("5", 5), ("five", 5), ("13", 13), ("23", 23)):
+            for follow_up in (False, True):
+                with self.subTest(amount=amount, follow_up=follow_up):
+                    memory = Memory(None)
+                    jarvis = Assistant(memory=memory, now=lambda: self.now, web_search="off")
+                    if follow_up:
+                        self.assertIn("For how long?", jarvis.respond("set a timer"))
+                        reply = jarvis.respond(amount)
+                    else:
+                        reply = jarvis.respond(f"set a timer for {amount}")
+                    self.assertIn("unit", reply.lower())
+                    self.assertIsNone(memory.get("reminders"))
+                    jarvis.respond("minutes")
+                    entry = memory.get("reminders")[0]
+                    self.assertEqual(entry["kind"], "timer")
+                    due = self.now + timedelta(minutes=minutes)
+                    self.assertEqual(entry["due"], due.isoformat())
 
     def test_alarm_label_clock_joins_body_date(self):
         self.say("set a 7am work alarm for tomorrow")
