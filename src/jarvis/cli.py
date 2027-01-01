@@ -356,6 +356,11 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
 
     # Piped sessions stay predictable: reminders wait for a real one.
     live = not piped and sys.stdin is not None and sys.stdin.isatty()
+    if live:
+        try:
+            import readline  # noqa: F401
+        except ImportError:  # pragma: no cover - Windows
+            pass
     reminding = ticker(announce, live=live) if live or args.speak else nullcontext()
     if live:
         for notice in assistant.due_reminders():

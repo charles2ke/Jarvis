@@ -79,6 +79,8 @@ def after_wake_word(heard: str, environ: Optional[Mapping[str, str]] = None) -> 
     if not word:
         return heard
     spoken = r"\W+".join(map(re.escape, re.findall(r"\w+", word)))
+    if not spoken:
+        return None
     found = re.search(rf"\b{spoken}\b[\s,.!?:]*(?P<rest>.*)$", heard, re.IGNORECASE)
     return found["rest"].strip() if found else None
 

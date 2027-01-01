@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import threading
+from dataclasses import replace
 from datetime import datetime
 from typing import Callable, List, Optional
 
@@ -11,6 +12,7 @@ from jarvis import (
     companion,
     contacts,
     dialogue,
+    listen,
     notifications,
     reminders,
     signalmessenger,
@@ -110,6 +112,8 @@ class Assistant:
         )
         # Reminders are checked from a background thread while a session waits.
         self._lock = threading.RLock()
+        # A reply remains one conversation turn even when recording releases _lock.
+        self._response_lock = threading.RLock()
         self._private = False
         self._notifications_failed = False
 
@@ -133,14 +137,17 @@ class Assistant:
             greeting += "\n" + "\n".join(f"Suggestion: {idea}" for idea in ideas)
         return greeting
 
+    def _strip_wake_name(self, text: str) -> str:
+        return companion.strip_wake_name(text, {companion.NAME_KEY: self.name})
+
     def respond(self, message: str) -> str:
         """Return the assistant reply for ``message``."""
 
         text = (message or "").strip()
         if not text:
             return "I am listening."
-        text = companion.strip_wake_name(text, self.memory)
-        with self._lock:
+        with self._response_lock, self._lock:
+            text = self._strip_wake_name(text)
             self._private = False
             reply = self._follow_up(text)
             if self._private:
@@ -160,7 +167,7 @@ class Assistant:
 
             def follow_transcript(message: str) -> str:
                 context.dispatch = dispatch
-                return self._follow_up(message)
+                return self._follow_up(self._strip_wake_name(message))
 
             context.dispatch = follow_transcript
             try:
@@ -184,6 +191,7 @@ class Assistant:
             context.private_turns = scoped_turns
             reply = None
             completed = False
+            context.answered_by = None
             try:
                 reply = skill.follow_up(text, pending.data, context)
                 completed = True
@@ -195,9 +203,10 @@ class Assistant:
                         private_turns.add(turn)
             if reply is not None:
                 self._private = True
+                answered = skill.name if context.answered_by is None else context.answered_by or None
                 self.memory.set_session(
                     dialogue.LAST_ROUTE_KEY,
-                    dialogue.Route(text, skill.name, pending.question, follow_up=True),
+                    dialogue.Route(text, answered, pending.question, follow_up=True),
                 )
                 return reply
         reply = self._route(text)
@@ -221,6 +230,7 @@ class Assistant:
         else:
             resolved = self._resolve(text)
         if resolved is None:
+            context.answered_by = ""
             self.memory.set_session(dialogue.LAST_ROUTE_KEY, dialogue.Route(text, None))
             if len(context.history) in context.private_turns:
                 if _never_search(context, text):
@@ -231,10 +241,29 @@ class Assistant:
         self._private = skill_private
         if skill_private:
             context.private_turns.add(len(context.history))
+        if skill.name == "listen" and getattr(skill.handler, "__wrapped__", None) is listen.handle:
+            dispatch = context.dispatch
+
+            def dispatch_transcript(*args, **kwargs):
+                with self._lock:
+                    return dispatch(*args, **kwargs)
+
+            recording_context = replace(
+                context,
+                history=list(context.history),
+                private_turns=set(context.private_turns),
+                dispatch=dispatch_transcript if dispatch is not None else None,
+            )
+            self._lock.release()
+            try:
+                return skill.handler(match, recording_context)
+            finally:
+                self._lock.acquire()
         if skill.name in _META_SKILLS:
             return skill.handler(match, context)
         reply = skill.handler(match, context)
         answered = skill.name if context.answered_by is None else context.answered_by or None
+        context.answered_by = answered or ""
         answered_skill = self.registry.get(answered) if answered is not None else None
         self._private = self._private or skill_private or bool(
             answered_skill and answered_skill.private

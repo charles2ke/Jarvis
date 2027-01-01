@@ -341,6 +341,15 @@ class CalendarSkillTests(UtcTestCase):
         self.assertIn("09:30–10:00 Stand-up (Room 2)", reply)
         self.assertEqual(self.memory.get("calendar_file"), str(special))
 
+    def test_calendar_path_accepts_trailing_polite_suffix_without_normalizing_path(self):
+        special = self.path.parent / "my  calendar.ics"
+        special.write_text(self.path.read_text(encoding="utf-8"), encoding="utf-8")
+
+        reply = self.jarvis.respond(f'  use the calendar  "{special}" please  ')
+
+        self.assertIn(str(special), reply)
+        self.assertEqual(self.memory.get("calendar_file"), str(special))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -13,15 +13,17 @@ from jarvis.nl import VERBATIM_POLITE, flatten
 
 KEY = "home_location"
 _END = r"\s*[?!.]*\s*$"
+_LOCATION_END = r"(?:\s*,?\s+please)?\s*[?!.]*\s*$"
 _HOME = r"(?:my\s+)?(?:home\s+)?(?:location|town|city|home|place)"
 
 PATTERNS = (
     VERBATIM_POLITE + r"(?:set|save|change)\s+(?:my\s+)(?:home\s+)?(?:location|town|city"
-    r"|home)\s+(?:to|as|is)\s+(?P<set>.+?)" + _END,
+    r"|home)\s+(?:to|as|is)\s+(?P<set>.+?)" + _LOCATION_END,
     VERBATIM_POLITE + r"(?P<forget>forget|delete|clear|remove)\s+my\s+(?:home\s+)?"
-    r"(?:location|town|city|home)" + _END,
-    r"^\s*(?:what(?:'s|\s+is)|show(?:\s+me)?)\s+my\s+(?:saved\s+|home\s+)?(?:location|town)" + _END,
-    r"^\s*where\s+(?:am\s+i|do\s+i\s+live)" + _END,
+    r"(?:location|town|city|home)" + _LOCATION_END,
+    r"^\s*(?:what(?:'s|\s+is)|show(?:\s+me)?)\s+my\s+(?:saved\s+|home\s+)?(?:location|town)"
+    + _LOCATION_END,
+    r"^\s*where\s+(?:am\s+i|do\s+i\s+live)" + _LOCATION_END,
 )
 _NEAR_ME = re.compile(
     r"(?:near\s+|around\s+|close\s+to\s+)?(?:me|here|home|my\s+(?:home|house|place|location|area"

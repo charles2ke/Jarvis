@@ -577,7 +577,8 @@ whisper.cpp or Vosk. Then say `listen` in a session, or run `jarvis --listen` to
 talk throughout. On Windows, double-quote a program path or argument containing
 spaces. With `JARVIS_WAKE_WORD="hey jarvis"`, `--listen` ignores
 anything that does not contain those words. The wake word is looked for in the
-transcript, so your program hears everything said while it runs.
+transcript, so your program hears everything said while it runs. A configured
+wake word must contain at least one letter, digit or underscore.
 
 ## Time, dates and world clocks
 

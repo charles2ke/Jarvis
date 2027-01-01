@@ -6,7 +6,7 @@ from datetime import datetime
 from pathlib import Path
 from unittest import mock
 
-from jarvis import contacts, plugins
+from jarvis import contacts, places, plugins
 from jarvis.assistant import Assistant
 from jarvis.memory import Memory
 from jarvis.skills import Skill, build_default_registry
@@ -60,6 +60,31 @@ class AuthorizedReviewTargetTests(unittest.TestCase):
                 re.compile(pattern, re.IGNORECASE).match(message)
                 for pattern in contacts.PATTERNS
             ))
+
+    def test_polite_suffix_is_captured_in_contacts(self):
+        saved = re.compile(contacts.PATTERNS[0], re.IGNORECASE).match(
+            "add contact Mom +254712345678 please"
+        )
+        forgotten = re.compile(contacts.PATTERNS[5], re.IGNORECASE).match(
+            "forget contact Mom, please"
+        )
+        self.assertIsNotNone(saved)
+        self.assertEqual(saved.group("name"), "Mom")
+        self.assertEqual(saved.group("address"), "+254712345678")
+        self.assertIsNotNone(forgotten)
+        self.assertEqual(forgotten.group("name"), "Mom")
+
+    def test_polite_suffix_is_captured_in_location(self):
+        saved = re.compile(places.PATTERNS[0], re.IGNORECASE).match(
+            "set my location to Nairobi, please"
+        )
+        forgotten = re.compile(places.PATTERNS[1], re.IGNORECASE).match(
+            "forget my location please"
+        )
+        self.assertIsNotNone(saved)
+        self.assertEqual(saved.group("set"), "Nairobi")
+        self.assertIsNotNone(forgotten)
+
     def test_plugin_package_names_do_not_share_relative_submodules(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)

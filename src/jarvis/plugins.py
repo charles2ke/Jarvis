@@ -15,6 +15,7 @@ import re
 import shutil
 import sys
 from datetime import datetime
+from functools import wraps
 from pathlib import Path
 from typing import Any, List, Tuple
 
@@ -26,6 +27,35 @@ _NAME = re.compile(r"[A-Za-z][A-Za-z0-9_-]{0,59}")
 
 class PluginError(RuntimeError):
     """An add-on cannot be used; the message says why."""
+
+
+def _guard_callbacks(skill: Any) -> None:
+    """Keep exceptions in an installed add-on from breaking the assistant."""
+
+    def failure() -> str:
+        return f"Sorry, the '{skill.name}' add-on could not handle that request."
+
+    handler = skill.handler
+
+    @wraps(handler)
+    def guarded_handler(*args: Any, **kwargs: Any) -> Any:
+        try:
+            return handler(*args, **kwargs)
+        except Exception:
+            return failure()
+
+    skill.handler = guarded_handler
+
+    follow_up = skill.follow_up
+    if follow_up is not None:
+        @wraps(follow_up)
+        def guarded_follow_up(*args: Any, **kwargs: Any) -> Any:
+            try:
+                return follow_up(*args, **kwargs)
+            except Exception:
+                return failure()
+
+        skill.follow_up = guarded_follow_up
 
 
 def folder() -> Path:
@@ -44,11 +74,15 @@ def _entry(path: Path) -> Path:
 
 def installed() -> List[Path]:
     where = folder()
-    if not where.is_dir():
+    try:
+        paths = list(where.iterdir())
+    except FileNotFoundError:
         return []
+    except OSError as exc:
+        raise PluginError(f"could not inspect add-on directory {where}: {exc}") from exc
     return sorted(
         path
-        for path in where.iterdir()
+        for path in paths
         if _NAME.fullmatch(path.stem)
         and ((path.is_file() and path.suffix == ".py") or (path / "__init__.py").is_file())
     )
@@ -83,7 +117,11 @@ def register(registry: Any) -> List[str]:
     """Add every installed add-on after the built-in skills; return what went wrong."""
 
     problems = []
-    for path in installed():
+    try:
+        paths = installed()
+    except PluginError as exc:
+        return [f"add-ons skipped: {exc}"]
+    for path in paths:
         try:
             skills = load(path)[0]
             names = [skill.name for skill in skills]
@@ -94,6 +132,7 @@ def register(registry: Any) -> List[str]:
                 if registry.get(skill.name) is not None:
                     raise ValueError(f"A skill named '{skill.name}' is already registered.")
             for skill in skills:
+                _guard_callbacks(skill)
                 registry.register(skill)
         except (PluginError, ValueError) as exc:
             problems.append(f"add-on skipped: {exc}")
@@ -134,13 +173,25 @@ def _check(skills: List[Any], tests: List[Tuple[str, str]]) -> None:
     assistant = Assistant(registry=registry, memory=Memory(None), web_search="off", now=datetime.now)
     for skill in skills:
         for example in skill.examples:
-            found = assistant._resolve(example)
+            try:
+                found = assistant._resolve(example)
+            except Exception as exc:
+                raise PluginError(
+                    f"the example of '{skill.name}' could not be validated: "
+                    f"{type(exc).__name__}: {exc}"
+                ) from exc
             if found is None or found[0].name != skill.name:
                 other = f"goes to '{found[0].name}'" if found else "matches nothing"
                 raise PluginError(f"the example '{example}' of '{skill.name}' {other}")
     for message, expected in tests:
-        reply = assistant.respond(message)
-        if expected not in reply:
+        try:
+            reply = assistant.respond(message)
+            passed = expected in reply
+        except Exception as exc:
+            raise PluginError(
+                f"its test '{message}' raised {type(exc).__name__}: {exc}"
+            ) from exc
+        if not passed:
             raise PluginError(f"its test '{message}' answered '{reply[:200]}', not '{expected}'")
 
 

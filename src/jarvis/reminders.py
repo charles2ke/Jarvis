@@ -273,6 +273,8 @@ def _settle(kind: str, text: str, time: str, context: Any, meridiem: str = "") -
     def ask(question: str, slot: str) -> str:
         return context.ask(question, SKILL, slot=slot, kind=kind, text=text, time=time)
 
+    if len(text) > MAX_TEXT:
+        return f"That reminder is more than {MAX_TEXT} characters."
     if kind == "reminder" and not text:
         return ask("What should I remind you about?", "text")
     if not time:
@@ -280,6 +282,16 @@ def _settle(kind: str, text: str, time: str, context: Any, meridiem: str = "") -
     try:
         moment = when.parse(time, now, meridiem)
     except when.Ambiguous as exc:
+        amount = _bare_amount(time) if kind == "timer" else ""
+        if amount:
+            return context.ask(
+                f"What unit should I use for {amount}?",
+                SKILL,
+                slot="timer_unit",
+                kind=kind,
+                text=text,
+                amount=amount,
+            )
         return ask(str(exc), "meridiem")
     except when.WhenError as exc:
         return ask(f"{exc} When should it be?", "time")
@@ -367,7 +379,13 @@ def _set(groups: Dict[str, Optional[str]], context: Any) -> str:
         elif not duration_prefix:
             try:
                 split_text, split_time = when.split(label, now, MAX_TEXT)
-                if split_time and not time:
+                if split_time and time:
+                    joined = when.join(split_time, time, now)
+                    if joined:
+                        time, label = joined, split_text
+                    else:
+                        return "Please give me one reminder time at a time."
+                elif split_time:
                     time, label = split_time, split_text
                 text = text or _clean(label)
             except when.WhenError as exc:
@@ -380,6 +398,16 @@ def _is_time(text: str, now: datetime) -> bool:
         return when.parse(text, now) is not None
     except when.WhenError:
         return True
+
+
+def _bare_amount(text: str) -> str:
+    """Return a bare numeric amount that needs a timer unit."""
+
+    value = text.strip().lower()
+    if re.fullmatch(r"\d+(?:\.\d+)?", value):
+        return value
+    number = words_to_number(value)
+    return str(number) if number is not None else ""
 
 
 def _replace_clock(expression: str, clock: str, now: datetime) -> str:
@@ -405,8 +433,10 @@ def _replace_clock(expression: str, clock: str, now: datetime) -> str:
 
     matches = list(re.finditer(
         r"(?<![\w:.])"
-        r"(?:\d{1,2}:\d{2}|(?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)"
-        r"|\d{1,2})"
+        r"(?:(?:half\s+past|quarter\s+(?:past|to))\s+)?"
+        r"(?:\d{1,2}(?:[:.]\d{2})?|"
+        r"one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)"
+        r"(?:\s+o['’]?clock)?(?:\s*(?:am|pm)\b)?"
         r"(?![\w:.]|\d)",
         expression,
         re.IGNORECASE,
@@ -741,7 +771,27 @@ def follow_up(text: str, data: Dict[str, Any], context: Any) -> Optional[str]:
         if when.answers(answer, now, context.is_request):
             return _snooze(answer, context, data["last"])
         return None
-    kind, saved, time = data["kind"], data["text"], data["time"]
+    kind, saved, time = data["kind"], data["text"], data.get("time", "")
+    if slot == "timer_unit":
+        if context.is_request(answer):
+            return None
+        amount = data["amount"]
+        if re.fullmatch(r"(?:seconds?|secs?|s|minutes?|mins?|m|hours?|hrs?|h)", answer, re.I):
+            return _settle(kind, saved, f"{amount} {answer}", context)
+        try:
+            duration = when.duration(answer)
+        except when.WhenError as exc:
+            return str(exc)
+        if duration is not None:
+            return _settle(kind, saved, answer, context)
+        return context.ask(
+            "Please specify seconds, minutes or hours.",
+            SKILL,
+            slot="timer_unit",
+            kind=kind,
+            text=saved,
+            amount=amount,
+        )
     if slot == "text":
         if not re.match(r"^\s*to\s", text, re.IGNORECASE) and context.is_request(text):
             return None

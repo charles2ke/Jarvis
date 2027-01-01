@@ -291,9 +291,11 @@ def _parse_clock(key: str, now: datetime, meridiem: str) -> Optional[When]:
             meridiem = "am" if ending_midnight else "pm"
         clock = [hour % 12 + (12 if meridiem == "pm" else 0), minute]
     at = datetime.combine(day, time(*clock))
-    if ending_midnight or (midnight and named_day):
+    if ending_midnight or (midnight and (named_day or repeat in (WEEKDAYS, WEEKLY))):
+        if midnight:
+            ending_midnight = True
         at += timedelta(days=1)  # "midnight on Friday" ends Friday.
-    if repeat == WEEKDAYS:
+    if repeat in (WEEKDAYS, WEEKDAYS_END):
         day_offset = 1 if ending_midnight else 0
         while at <= now or (at - timedelta(days=day_offset)).weekday() > 4:
             at += timedelta(days=1)

@@ -15,7 +15,7 @@ from jarvis.nl import VERBATIM_POLITE, flatten
 
 KEY = "contacts"
 MAX_CONTACTS = 200
-_END = r"\s*[?!.]*\s*$"
+_END = r"(?:\s*,?\s+please)?\s*[?!.]*\s*$"
 _NAME = r"(?P<name>[^\W\d_][\w'’. -]{0,39}?)"
 _ADDRESS = r"(?P<address>(?:\+|plus\s*)?\(?\d[\d\s().\-]*\d|(?:u:|@)\S+)"
 _EXPLICIT_ADDRESS = r"(?P<address>\+\(?\d[\d\s().\-]*\d|plus\s+\(?\d[\d\s().\-]*\d|(?:u:|@)\S+)"

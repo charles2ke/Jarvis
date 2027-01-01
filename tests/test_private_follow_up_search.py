@@ -1,7 +1,8 @@
+import threading
 import unittest
 from unittest import mock
 
-from jarvis import websearch
+from jarvis import companion, dialogue, websearch
 from jarvis.assistant import Assistant
 from jarvis.memory import Memory
 from jarvis.skills import (
@@ -124,6 +125,180 @@ class PrivateFollowUpSearchTests(unittest.TestCase):
             assistant.respond(QUESTION)
         self.assertIn(1, assistant._context.private_turns)
         search.assert_not_called()
+
+    def test_nested_follow_up_dispatch_records_final_answering_skill(self):
+        pattern = r"^inner request$"
+        public = Skill(
+            "public-inner", "Delegate.", [pattern],
+            lambda match, ctx: _continue_after("public-inner", match, ctx),
+        )
+        private = Skill(
+            "private-inner", "Private.", [pattern],
+            lambda _m, _c: "Private.", private=True,
+        )
+
+        def delegate(_text, _data, context):
+            return context.dispatch("inner request")
+
+        assistant = assistant_with_follow_up(delegate, [public, private])
+        assistant.respond("ask private")
+        assistant.respond("inner request")
+        route = assistant.memory.get_session(dialogue.LAST_ROUTE_KEY)
+        self.assertEqual(route.skill, "private-inner")
+
+    def test_nested_dispatch_records_final_skill_without_continue_after(self):
+        private = Skill("private-inner", "Private.", [r"^inner$"],
+                        lambda _m, _c: "Private.", private=True)
+        outer = Skill("outer", "Delegate.", [r"^outer$"],
+                      lambda _m, ctx: ctx.dispatch("inner"))
+        assistant = Assistant(registry=SkillRegistry([outer, private]), memory=Memory(None))
+        self.assertEqual(assistant.respond("outer"), "Private.")
+        self.assertEqual(assistant.memory.get_session(dialogue.LAST_ROUTE_KEY).skill,
+                         "private-inner")
+        self.assertIn(0, assistant._context.private_turns)
+
+    def test_follow_up_without_dispatch_does_not_reuse_prior_answering_skill(self):
+        assistant = assistant_with_follow_up(lambda *_args: "Accepted.")
+        assistant.respond("ask private")
+        assistant.respond("answer")
+        self.assertEqual(assistant.memory.get_session(dialogue.LAST_ROUTE_KEY).skill,
+                         "ask-private")
+
+    def test_one_shot_listen_strips_configured_wake_name(self):
+        assistant = Assistant(memory=Memory(None), web_search="off")
+        assistant.memory.set(companion.NAME_KEY, "Friday")
+        with mock.patch("jarvis.listen.transcribe", return_value="Friday, what time is it?"):
+            reply = assistant.respond("listen")
+        self.assertIn("it is ", reply.lower())
+
+    def test_constructor_and_remembered_names_work_for_typed_and_spoken_input(self):
+        assistant = Assistant(memory=Memory(None), name="Friday", web_search="off")
+        for name in ("Friday", "Edith"):
+            if name == "Edith":
+                assistant.memory.set(companion.NAME_KEY, name)
+            with self.subTest(name=name):
+                self.assertIn("it is ", assistant.respond(f"{name}, what time is it?").lower())
+                with mock.patch("jarvis.listen.transcribe",
+                                return_value=f"{name}, what time is it?"):
+                    self.assertIn("it is ", assistant.respond("listen").lower())
+                self.assertEqual(assistant.history[-1][0], "what time is it?")
+
+    def test_listened_private_follow_up_strips_remembered_name(self):
+        assistant = assistant_with_follow_up(lambda text, _data, _ctx: text)
+        assistant.memory.set(companion.NAME_KEY, "Friday")
+        assistant.respond("ask private")
+        with mock.patch("jarvis.listen.transcribe", return_value="Friday, private answer"):
+            reply = assistant.respond("listen")
+        self.assertEqual(reply, "I heard: Friday, private answer\nprivate answer")
+        self.assertEqual(assistant.history[-1][0], "private answer")
+        self.assertIn(1, assistant._context.private_turns)
+
+    def test_recording_exception_restores_dispatch_and_pending_question(self):
+        assistant = assistant_with_follow_up(lambda text, _data, _ctx: text)
+        assistant.respond("ask private")
+        with mock.patch("jarvis.listen.transcribe", side_effect=RuntimeError("failed")):
+            with self.assertRaisesRegex(RuntimeError, "failed"):
+                assistant.respond("listen")
+        self.assertEqual(assistant.respond("answer"), "answer")
+        self.assertIn(1, assistant._context.private_turns)
+
+    def test_one_shot_listen_does_not_hold_state_lock_while_recording(self):
+        assistant = Assistant(memory=Memory(None), web_search="off")
+        recording = threading.Event()
+        release = threading.Event()
+        results = []
+
+        def transcribe(_environ=None, _runner=mock.DEFAULT):
+            recording.set()
+            release.wait(5)
+            return ""
+
+        def fire(*_args):
+            return ["Reminder: tea."]
+
+        thread = threading.Thread(target=lambda: results.append(assistant.respond("listen")))
+        with mock.patch("jarvis.listen.transcribe", side_effect=transcribe), \
+                mock.patch("jarvis.assistant.reminders.fire", side_effect=fire):
+            thread.start()
+            try:
+                self.assertTrue(recording.wait(2))
+                self.assertEqual(assistant.due_reminders(), ["Reminder: tea."])
+            finally:
+                release.set()
+                thread.join(2)
+        self.assertFalse(thread.is_alive())
+        self.assertEqual(results, ["I did not hear anything."])
+
+    def test_recording_serializes_other_responses_and_private_follow_up(self):
+        recording = threading.Event()
+        release = threading.Event()
+        started = threading.Event()
+        finished = threading.Event()
+        results = {}
+        assistant = assistant_with_follow_up(lambda text, _data, ctx: ctx.dispatch(text))
+        assistant.respond("ask private")
+
+        def transcribe(*_args):
+            recording.set()
+            release.wait(5)
+            return QUESTION
+
+        def listen_once():
+            results["listen"] = assistant.respond("listen")
+
+        def respond_concurrently():
+            started.set()
+            results["other"] = assistant.respond("look it up")
+            finished.set()
+
+        first = threading.Thread(target=listen_once)
+        second = threading.Thread(target=respond_concurrently)
+        with mock.patch("jarvis.listen.transcribe", side_effect=transcribe), \
+                mock.patch("jarvis.websearch.search") as search:
+            first.start()
+            try:
+                self.assertTrue(recording.wait(2))
+                second.start()
+                self.assertTrue(started.wait(2))
+                self.assertFalse(finished.wait(0.1))
+            finally:
+                release.set()
+                first.join(3)
+                if second.ident is not None:
+                    second.join(3)
+            self.assertFalse(first.is_alive())
+            self.assertFalse(second.is_alive())
+            search.assert_not_called()
+        self.assertIn(FALLBACK_RESPONSE, results["listen"])
+        self.assertIn("What should I search the web for?", results["other"])
+        self.assertEqual(assistant.history[1][0], QUESTION)
+        self.assertEqual(assistant.history[2][0], "look it up")
+        self.assertIn(1, assistant._context.private_turns)
+
+    def test_transcript_processing_holds_state_lock(self):
+        processing = threading.Event()
+        release = threading.Event()
+        results = []
+
+        def follow_up(_text, _data, _context):
+            processing.set()
+            release.wait(5)
+            return "Accepted."
+
+        assistant = assistant_with_follow_up(follow_up)
+        assistant.respond("ask private")
+        thread = threading.Thread(target=lambda: results.append(assistant.respond("listen")))
+        with mock.patch("jarvis.listen.transcribe", return_value="answer"), \
+                mock.patch("jarvis.assistant.reminders.fire", return_value=["Reminder: tea."]):
+            thread.start()
+            try:
+                self.assertTrue(processing.wait(2))
+                self.assertEqual(assistant.due_reminders(), [])
+            finally:
+                release.set()
+                thread.join(3)
+        self.assertFalse(thread.is_alive())
+        self.assertEqual(results, ["I heard: answer\nAccepted."])
 
     def test_private_follow_up_can_use_offline_knowledge(self):
         assistant = assistant_with_follow_up(lambda text, _data, ctx: ctx.dispatch(text))

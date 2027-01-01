@@ -74,10 +74,10 @@ PATTERNS = (
     + _LANGUAGE + r")\s+)?(?:in)?to\s+(?P<target>[a-z]+)" + _END,
     VERBATIM_POLITE + _NOT_SEQUENCE + r"translate\s+(?:from\s+(?P<source>" + _LANGUAGE + r")\s+)?(?:in)?to\s+"
     r"(?P<target>" + _LANGUAGE + r")\s*[:,]\s*" + _QUOTE + r"(?P<text>.+?)" + _END,
-    r"^\s*(?:how\s+(?:do|would)\s+(?:you|i)\s+say|what(?:'s|\s+is)|how\s+to\s+say)\s+" + _QUOTE
+    VERBATIM_POLITE + r"(?:how\s+(?:do|would)\s+(?:you|i)\s+say|what(?:'s|\s+is)|how\s+to\s+say)\s+" + _QUOTE
     + r"(?P<text>.+?)[\"'”’]?\s+in\s+(?P<target>" + _LANGUAGE + r")" + _END,
-    r"^\s*what\s+does\s+" + _QUOTE + r"(?P<text>.+?)[\"'”’]?\s+mean\s+in\s+(?P<target>english)" + _END,
-    r"^\s*what\s+does\s+" + _QUOTE + r"(?P<text>.+?)[\"'”’]?\s+mean\s+in\s+(?P<source>" + _LANGUAGE
+    VERBATIM_POLITE + r"what\s+does\s+" + _QUOTE + r"(?P<text>.+?)[\"'”’]?\s+mean\s+in\s+(?P<target>english)" + _END,
+    VERBATIM_POLITE + r"what\s+does\s+" + _QUOTE + r"(?P<text>.+?)[\"'”’]?\s+mean\s+in\s+(?P<source>" + _LANGUAGE
     + r")" + _END,
     r"^\s*(?:what\s+(?:languages|phrases)\s+can\s+you\s+translate|(?:show\s+(?:me\s+)?(?:the\s+)?)?"
     r"phrase\s*book)" + _END,
@@ -125,6 +125,30 @@ def lookup(text: str, target: str, source: str = "") -> List[Tuple[str, str]]:
     return list(dict.fromkeys(found))
 
 
+_AMBIGUOUS_QUESTION_PATTERNS = (
+    re.compile(
+        VERBATIM_POLITE + r"(?:what(?:'s|\s+is))\s+" + _QUOTE
+        + r".+?[\"'”’]?\s+in\s+(?:"
+        + _LANGUAGE
+        + r")"
+        + _END,
+        re.IGNORECASE,
+    ),
+    re.compile(
+        VERBATIM_POLITE + r"what\s+does\s+" + _QUOTE
+        + r".+?[\"'”’]?\s+mean\s+in\s+(?:"
+        + _LANGUAGE
+        + r")"
+        + _END,
+        re.IGNORECASE,
+    ),
+)
+
+
+def _is_ambiguous_translation_question(text: str) -> bool:
+    return any(pattern.search(text) for pattern in _AMBIGUOUS_QUESTION_PATTERNS)
+
+
 def handle(match: "re.Match[str]", context: Any) -> str:
     groups = match.groupdict()
     names = ", ".join(name.capitalize() for name in LANGUAGES)
@@ -147,6 +171,10 @@ def handle(match: "re.Match[str]", context: Any) -> str:
     # A phrase the other way round: "translate gracias to english".
     found = lookup(text, target, source)
     if not found:
+        if _is_ambiguous_translation_question(match.string):
+            from jarvis.skills import _continue_after
+
+            return _continue_after("translate-phrase", match, context)
         return (
             f"'{text}' is not in my offline phrasebook, and I would rather not guess. It holds "
             f"{len(PHRASES)} common phrases; say 'phrasebook' to see them."

@@ -22,7 +22,7 @@ PATTERNS = (
     VERBATIM_POLITE + r"(?P<off>cancel|stop|turn\s+off|disable|delete|remove)\s+(?:my\s+|the\s+)?"
     r"(?:scheduled\s+)?" + _BRIEF + r"s?" + _END,
     VERBATIM_POLITE + r"(?:schedule|set\s+up|start|give\s+me|send\s+me)\s+(?:me\s+)?(?:an?\s+|my\s+"
-    r"|the\s+)?" + _BRIEF + r"\s+(?P<when>(?:every|each|daily|at|on\s+weekdays).+?)"
+    r"|the\s+)?" + _BRIEF + r"\s+(?P<when>(?:every|each|daily|at|on\s+weekdays).*?)"
     r"(?P<needed>,?\s+(?:but\s+)?only\s+(?:if|when)\s+(?:something|anything)\s+.+?)?" + _END,
     VERBATIM_POLITE + r"(?P<ask>schedule|set\s+up)\s+(?:an?\s+|my\s+|the\s+)?" + _BRIEF + _END,
     r"^\s*(?:when\s+is|show)\s+(?P<show>my\s+(?:scheduled\s+)?" + _BRIEF + r"(?:\s+schedule)?)" + _END,

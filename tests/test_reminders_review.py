@@ -311,6 +311,65 @@ class ReminderReviewTests(unittest.TestCase):
         self.assertEqual(entry["repeat"], "weekdays")
         self.assertEqual(entry["due"][11:16], "07:30")
 
+    def test_bare_timer_amount_asks_for_a_duration_unit(self):
+        for amount in ("5", "five"):
+            with self.subTest(amount=amount):
+                memory = Memory(None)
+                jarvis = Assistant(memory=memory, now=lambda: self.now, web_search="off")
+                self.assertIn("For how long?", jarvis.respond("set a timer"))
+                reply = jarvis.respond(amount)
+                self.assertIn("unit", reply.lower())
+                jarvis.respond("minutes")
+                entry = memory.get("reminders")[0]
+                self.assertEqual(entry["kind"], "timer")
+                self.assertEqual(entry["due"], "2026-12-29T08:05:00")
+
+    def test_alarm_label_clock_joins_body_date(self):
+        self.say("set a 7am work alarm for tomorrow")
+        entry = self.memory.get("reminders")[0]
+        self.assertEqual(entry["text"], "work")
+        self.assertEqual(entry["due"], "2026-12-30T07:00:00")
+
+    def test_alarm_label_and_body_conflicting_times_are_not_silently_dropped(self):
+        reply = self.say("set a 7am work alarm for 8pm tomorrow")
+        self.assertIn("one reminder time at a time", reply)
+        self.assertIsNone(self.memory.get("reminders"))
+
+    def test_clock_clarification_replaces_complete_clock_expression(self):
+        examples = (
+            ("set an alarm every weekday at 7.30", "7:30am", "07:30", "weekdays"),
+            ("set an alarm half past 7 tomorrow", "7:30pm", "19:30", ""),
+            ("set an alarm at 8 o'clock", "8am", "08:00", ""),
+        )
+        for command, answer, clock, repeat in examples:
+            with self.subTest(command=command):
+                memory = Memory(None)
+                jarvis = Assistant(memory=memory, now=lambda: self.now, web_search="off")
+                self.assertIn("morning or in the evening", jarvis.respond(command))
+                jarvis.respond(answer)
+                entry = memory.get("reminders")[0]
+                self.assertEqual(entry["due"][11:16], clock)
+                self.assertEqual(entry["repeat"], repeat)
+                if "tomorrow" in command:
+                    self.assertEqual(entry["due"][:10], "2026-12-30")
+
+    def test_clock_replacement_matches_smart_apostrophe_supported_by_parser(self):
+        expression = "8 o’clock tomorrow"
+        with self.assertRaises(when.Ambiguous):
+            when.parse(expression, self.now)
+        self.assertEqual(
+            reminders._replace_clock(expression, "8:30am", self.now),
+            "8:30am tomorrow",
+        )
+        self.assertIsNone(when.parse("8amish tomorrow", self.now))
+        self.assertEqual(reminders._replace_clock("8amish tomorrow", "8:30am", self.now), "")
+
+    def test_reminder_text_followup_rejects_overlength_text(self):
+        self.say("set a reminder for 10 minutes")
+        reply = self.say("call " + ("mum " * 50))
+        self.assertIn("more than 200 characters", reply)
+        self.assertIsNone(self.memory.get("reminders"))
+
     def test_explicit_clock_in_meridiem_followup_keeps_date(self):
         reply = self.say("set an alarm for 8 tomorrow")
         self.assertIn("morning or in the evening", reply)

@@ -32,6 +32,7 @@ MAX_STEPS = 50_000
 NEXT_DAYS = 366
 
 _END = r"\s*[?!.]*\s*$"
+_POLITE_END = r"(?:\s*,?\s*please)?\s*[?!.]*\s*$"
 _CAL = r"(?:calendar|agenda|schedule|diary)"
 _DAY = (
     r"(?P<day>today|tonight|tomorrow|(?:the\s+)?day\s+after\s+tomorrow|this\s+week|next\s+week"
@@ -40,7 +41,7 @@ _DAY = (
 )
 PATTERNS = (
     VERBATIM_POLITE + r"(?:use|open|read|load|set)\s+(?:my\s+|the\s+)?" + _CAL
-    + r"(?:\s+file)?(?:\s+(?:to|at|from))?\s+(?P<file>.+\.ics)[\"']?" + _END,
+    + r"(?:\s+file)?(?:\s+(?:to|at|from))?\s+(?P<file>.+\.ics)[\"']?" + _POLITE_END,
     VERBATIM_POLITE + r"(?P<forget>forget|remove|stop\s+using)\s+my\s+" + _CAL + r"(?:\s+file)?" + _END,
     r"^\s*what(?:'s|\s+is|\s+do\s+i\s+have|\s+have\s+i\s+got)\s+(?:on\s+)?(?:for\s+|planned\s+|scheduled\s+)?"
     r"(?:(?:in|on)\s+my\s+" + _CAL + r"\s+)?(?:for\s+)?(?<=\s)(?<!is\s)(?<!'s\s)" + _DAY + _END,
