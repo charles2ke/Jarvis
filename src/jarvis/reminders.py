@@ -22,6 +22,7 @@ MAX_ITEMS = 100
 MAX_TEXT = 200
 SNOOZE = timedelta(minutes=10)
 _FIRED_KEY = "last_reminder"
+_DISPLAYED_KEY = "displayed_reminders"
 _LATE = timedelta(seconds=90)
 
 _END = r"\s*[?!.]*\s*$"
@@ -424,6 +425,7 @@ def _replace_clock(expression: str, clock: str, now: datetime) -> str:
 def _list(memory: Memory, now: datetime, wanted: str = "reminders") -> str:
     entries = items(memory)
     if not entries:
+        memory.clear_session(_DISPLAYED_KEY)
         return (
             "You have no timers, alarms or reminders. Try 'remind me to stretch in 20 minutes'."
         )
@@ -432,7 +434,9 @@ def _list(memory: Memory, now: datetime, wanted: str = "reminders") -> str:
     if kind in ("timer", "alarm"):
         numbered = [(index, entry) for index, entry in numbered if entry["kind"] == kind]
         if not numbered:
+            memory.clear_session(_DISPLAYED_KEY)
             return f"You have no {kind}s set."
+    memory.set_session(_DISPLAYED_KEY, {index: entry for index, entry in numbered})
     lines = [f"{index}. {describe(entry, now)}" for index, entry in numbered]
     return "Here is what is set:\n" + "\n".join(lines)
 
@@ -442,7 +446,7 @@ def _find(entries: List[Dict[str, Any]], text: str, kind: str = "") -> List[Dict
 
     key = _clean(text).lower().lstrip("#")
     key = re.sub(r"^(?:number|the)\s+", "", key)
-    number = int(key) if key.isdecimal() and len(key) < 4 else words_to_number(key)
+    number = _number(key)
     if number is not None:
         selected = entries[int(number) - 1] if 1 <= number <= len(entries) else None
         return [selected] if selected is not None and (not kind or selected["kind"] == kind) else []
@@ -515,16 +519,45 @@ def _find(entries: List[Dict[str, Any]], text: str, kind: str = "") -> List[Dict
     ]
 
 
+def _number(text: str) -> Optional[int]:
+    return int(text) if text.isdecimal() and len(text) < 4 else words_to_number(text)
+
+
+def _find_displayed_number(
+    memory: Memory, entries: List[Dict[str, Any]], text: str, kind: str
+) -> Optional[List[Dict[str, Any]]]:
+    """Resolve a displayed number against the choices the user actually saw."""
+
+    key = _clean(text).lower().lstrip("#")
+    key = re.sub(r"^(?:number|the)\s+", "", key)
+    number = _number(key)
+    shown = memory.get_session(_DISPLAYED_KEY)
+    if number is None or not isinstance(shown, dict):
+        return None
+    if number not in shown:
+        return []
+    offered = shown[number]
+    if kind and offered.get("kind") != kind:
+        return []
+    current = next((entry for entry in entries if _same_choice(entry, offered)), None)
+    return [current] if current is not None else []
+
+
 def _same_choice(entry: Dict[str, Any], shown: Dict[str, Any]) -> bool:
     """Whether an entry still represents an offered choice."""
 
     fixed = ("kind", "text", "repeat") if shown.get("repeat") else tuple(shown)
     if not all(entry.get(field) == shown.get(field) for field in fixed):
         return False
-    if shown.get("repeat") in ("daily", "weekdays", "weekly"):
+    repeat = shown.get("repeat")
+    weekly_repeats = (when.WEEKLY, when.WEEKLY_END)
+    timed_repeats = (
+        when.DAILY, when.WEEKDAYS, when.WEEKLY, when.WEEKDAYS_END, when.WEEKLY_END,
+    )
+    if repeat in timed_repeats:
         if entry["due"].hour != shown["due"].hour or entry["due"].minute != shown["due"].minute:
             return False
-        if shown["repeat"] == "weekly" and entry["due"].weekday() != shown["due"].weekday():
+        if repeat in weekly_repeats and entry["due"].weekday() != shown["due"].weekday():
             return False
     return True
 
@@ -565,7 +598,12 @@ def _handle_cancel(groups: Dict[str, Optional[str]], context: Any) -> str:
         return _cancel(memory, of_kind, now) if of_kind else f"You have no {kind}s set."
     if kinds.endswith("s") and not label:
         return _cancel(memory, of_kind, now) if of_kind else f"You have no {kind}s set."
-    chosen = _find(entries, label, kind) if label else of_kind
+    if label:
+        chosen = _find_displayed_number(context.memory, entries, label, kind)
+        if chosen is None:
+            chosen = _find(entries, label, kind)
+    else:
+        chosen = of_kind
     if groups.get("all") or kinds.endswith("s"):
         return _cancel(memory, chosen, now) if chosen else f"You have no matching {kind}s set."
     if len(chosen) == 1:
@@ -693,7 +731,10 @@ def follow_up(text: str, data: Dict[str, Any], context: Any) -> Optional[str]:
         if _MORNING.match(answer.lower()):
             return _snooze(data["time"], context, data["last"], "am")
         if _EVENING.match(answer.lower()):
-            return _snooze(data["time"], context, data["last"], "pm")
+            return _snooze(
+                data["time"], context, data["last"],
+                "pm" if re.search(r"\b(?:p\.?m\.?|afternoon)$", answer.lower()) else "evening",
+            )
         resolved = _replace_clock(data["time"], answer, now)
         if resolved:
             return _snooze(resolved, context, data["last"])
@@ -716,7 +757,10 @@ def follow_up(text: str, data: Dict[str, Any], context: Any) -> Optional[str]:
         if _MORNING.match(key):
             return _settle(kind, saved, time, context, "am")
         if _EVENING.match(key):
-            return _settle(kind, saved, time, context, "pm")
+            return _settle(
+                kind, saved, time, context,
+                "pm" if re.search(r"\b(?:p\.?m\.?|afternoon)$", key) else "evening",
+            )
         resolved = _replace_clock(time, answer, now)
         if resolved:
             return _settle(kind, saved, resolved, context)

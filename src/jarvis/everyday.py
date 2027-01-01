@@ -217,6 +217,7 @@ def everyday_skills() -> List[Skill]:
             "Listen once through your own speech-to-text program for voice input (opt-in).",
             listen,
             ["listen"],
+            private=False,
         ),
         _skill(
             "translate-phrase",

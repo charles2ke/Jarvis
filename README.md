@@ -477,6 +477,8 @@ Reminder descriptions parsed together with a time are limited to 200 characters.
 Timer durations and relative reminders measure elapsed time across daylight-saving
 changes. Alarms and repeating reminders set to a clock time stay on local wall
 time.
+An unqualified `12 tonight` means midnight at the end of today; `12pm` means
+noon. For more than one scheduled time, create a separate reminder for each.
 
 They go off while an interactive session is open. Jarvis is not a background
 service: with no session open, anything missed is shown when the next one

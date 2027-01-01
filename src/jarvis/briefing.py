@@ -35,7 +35,9 @@ def _saved(memory: Memory) -> Optional[Dict[str, Any]]:
     entry = memory.get(KEY)
     try:
         due = datetime.fromisoformat(entry["due"]).replace(tzinfo=None)
-        if entry["repeat"] in (when.DAILY, when.WEEKDAYS, when.WEEKLY):
+        if entry["repeat"] in (
+            when.DAILY, when.WEEKDAYS, when.WEEKLY, when.WEEKDAYS_END, when.WEEKLY_END
+        ):
             return {"due": due, "repeat": entry["repeat"], "only_if_needed": bool(entry["only_if_needed"])}
     except (TypeError, KeyError, ValueError):
         pass

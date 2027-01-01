@@ -15,6 +15,7 @@ from jarvis import dates
 from jarvis.nl import flatten, words_to_number
 
 DAILY, WEEKDAYS, WEEKLY = "daily", "weekdays", "weekly"
+WEEKDAYS_END, WEEKLY_END = "weekdays_end", "weekly_end"
 
 _DAY_NAMES = r"(?:mon|tues|wednes|thurs|fri|satur|sun)day"
 _MONTH = rf"(?:{dates.MONTH_PATTERN})"
@@ -61,7 +62,8 @@ _CLOCKS = tuple(
         _LEAD + r"\b" + _HOUR + r"\s*(?:o'?clock\s*)?(?P<meridiem>am|pm)\b",
         _LEAD + r"\b" + _HOUR + r"\s*o'?clock\b",
         r"\b(?:at|by|around|before)\s+" + _HOUR + r"(?![\w:.])",
-        r"^(?:for\s+)?" + _HOUR + r"(?=$|\s+(?:today|tonight|tomorrow|on|in|this)\b)",
+        r"^(?:for\s+)?" + _HOUR
+        + r"(?=$|\s+(?:today|tonight|tomorrow|on|in|this|(?:at\s+)?(?:morning|afternoon|evening|night))\b)",
         r"(?<=\btoday )" + _HOUR + r"$",
         r"(?<=\btomorrow )" + _HOUR + r"$",
     )
@@ -185,7 +187,7 @@ def _clock(found: "re.Match[str]") -> Tuple[int, int, bool]:
 def parse(text: str, now: datetime, meridiem: str = "") -> Optional[When]:
     """Return when ``text`` means, or ``None`` when it is not a time.
 
-    ``meridiem`` ("am" or "pm") settles an hour that could be either. Raises
+    ``meridiem`` ("am", "pm" or "evening") settles an hour that could be either. Raises
     :class:`Ambiguous` when it is needed, and :class:`WhenError` for a time
     that has passed or does not exist.
     """
@@ -269,24 +271,31 @@ def _parse_clock(key: str, now: datetime, meridiem: str) -> Optional[When]:
         return None
 
     day: date = named_day.value if named_day else now.date()
+    ending_midnight = False
     if clock is None:
         clock = [_PART_HOURS.get(part, 9), 0]
     elif ambiguous:
         hour, minute = clock
         if not meridiem and part:
-            meridiem = "am" if part == "morning" else "pm"
+            meridiem = "am" if part == "morning" else (
+                "evening" if part in ("evening", "night") else "pm"
+            )
         if not meridiem and named_day and day == now.date() and not repeat:
             # "today at 5" in the afternoon can only be 17:00.
             if datetime.combine(day, time(hour % 12, minute)) <= now:
                 meridiem = "pm"
         if not meridiem:
             raise Ambiguous(f"Is that {hour}:{minute:02d} in the morning or in the evening?")
+        ending_midnight = hour == 12 and meridiem == "evening"
+        if meridiem == "evening":
+            meridiem = "am" if ending_midnight else "pm"
         clock = [hour % 12 + (12 if meridiem == "pm" else 0), minute]
     at = datetime.combine(day, time(*clock))
-    if midnight and named_day:
+    if ending_midnight or (midnight and named_day):
         at += timedelta(days=1)  # "midnight on Friday" ends Friday.
     if repeat == WEEKDAYS:
-        while at <= now or at.weekday() > 4:
+        day_offset = 1 if ending_midnight else 0
+        while at <= now or (at - timedelta(days=day_offset)).weekday() > 4:
             at += timedelta(days=1)
     elif at <= now:
         if named_day is None:
@@ -295,6 +304,8 @@ def _parse_clock(key: str, now: datetime, meridiem: str) -> Optional[When]:
             at += timedelta(days=7)  # "tuesday at 9am", said on a Tuesday afternoon.
         else:
             raise WhenError(f"{describe(at, now).capitalize()} has already passed.")
+    if ending_midnight:
+        repeat = {WEEKDAYS: WEEKDAYS_END, WEEKLY: WEEKLY_END}.get(repeat, repeat)
     return When(at, repeat)
 
 
@@ -325,6 +336,44 @@ def split(text: str, now: datetime, max_chars: int = 0) -> Tuple[str, str]:
         (i for i in range(last - (not trailing), 0, -1) if is_time(" ".join(words[:i]).rstrip(",:"))), 0
     )
     leading = " ".join(words[:first]).rstrip(",:")
+
+    def coordinated(one: str, other: str) -> bool:
+        return is_time(one) and is_time(other) and not join(one, other, now)
+
+    def reject_coordinated(one: str, other: str) -> None:
+        if re.search(rf"\b(?:every|each)\s+{_DAY_NAMES}\b", one, re.IGNORECASE) and re.match(
+            rf"(?:(?:every|each|on)\s+)?{_DAY_NAMES}\b", other, re.IGNORECASE
+        ):
+            raise WhenError("I can only repeat on one weekday per reminder. Please set separate reminders.")
+        raise WhenError("Please give me one reminder time at a time.")
+
+    def is_day(candidate: str) -> bool:
+        if not _NAMES_DAY.search(candidate):
+            return False
+        try:
+            return dates.parse_date(candidate, local(now).date()) is not None
+        except (dates.DateError, ValueError):
+            return False
+
+    if leading and first < len(words) and words[first].lower() in ("and", "or"):
+        for end in range(first + 2, len(words) + 1):
+            other = " ".join(words[first + 1:end]).rstrip(",:")
+            if coordinated(leading, other):
+                reject_coordinated(leading, other)
+    elif not leading and trailing and last > 1 and words[last - 1].lower() in ("and", "or"):
+        for start in range(last - 1):
+            if start and words[start - 1].lower() in _ABOUT:
+                continue
+            one = " ".join(words[start:last - 1]).rstrip(",:")
+            if start and words[start].lower() == "for" and is_day(" ".join(words[start + 1:last - 1])):
+                for end in range(last + 1, len(words) + 1):
+                    day = " ".join(words[last:end]).rstrip(",:")
+                    rest = " ".join(words[end:])
+                    if is_day(day) and (not rest or is_time(rest)):
+                        return " ".join(words[:end]), rest
+            if coordinated(one, trailing):
+                reject_coordinated(one, trailing)
+
     if leading and trailing:
         # "for tomorrow" says what the task is about, not when to be told.
         about = first < last and (
@@ -369,13 +418,16 @@ def answers(text: str, now: datetime, is_request: Callable[[str], bool], meridie
 def following(at: datetime, repeat: str, now: datetime) -> Optional[datetime]:
     """The first repeat of ``at`` after ``now``, or ``None`` when it does not repeat."""
 
-    if repeat not in (DAILY, WEEKDAYS, WEEKLY):
+    if repeat not in (DAILY, WEEKDAYS, WEEKLY, WEEKDAYS_END, WEEKLY_END):
         return None
     now = local(now)
-    step = 7 if repeat == WEEKLY else 1
+    step = 7 if repeat in (WEEKLY, WEEKLY_END) else 1
     if at <= now:
         at += timedelta(days=(now - at).days // step * step)
-    while at <= now or (repeat == WEEKDAYS and at.weekday() > 4):
+    while at <= now or (
+        repeat in (WEEKDAYS, WEEKDAYS_END)
+        and (at - timedelta(days=repeat == WEEKDAYS_END)).weekday() > 4
+    ):
         at += timedelta(days=step)
     return at
 
@@ -391,9 +443,13 @@ def describe(at: datetime, now: datetime, seconds: bool = False) -> str:
 
 def describe_repeat(at: datetime, repeat: str) -> str:
     clock = at.strftime("%H:%M")
-    if repeat == WEEKLY:
-        return f"every {dates.WEEKDAY_NAMES[at.weekday()]} at {clock}"
-    return f"every {'weekday' if repeat == WEEKDAYS else 'day'} at {clock}"
+    if repeat in (WEEKLY, WEEKLY_END):
+        day = at - timedelta(days=repeat == WEEKLY_END)
+        night = " night" if repeat == WEEKLY_END else ""
+        return f"every {dates.WEEKDAY_NAMES[day.weekday()]}{night} at {clock}"
+    if repeat == WEEKDAYS_END:
+        return f"every weekday night at {clock}"
+    return f"every {'weekday' if repeat in (WEEKDAYS, WEEKDAYS_END) else 'day'} at {clock}"
 
 
 def describe_span(span: timedelta) -> str:

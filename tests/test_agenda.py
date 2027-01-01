@@ -139,6 +139,123 @@ class RepeatTests(UtcTestCase):
         )
         self.assertEqual(found, ["02-29 00:00"])  # 2028; 2027 has no 29 February
 
+    def test_old_daily_recurrence_skips_irrelevant_periods(self):
+        found, problems = self.days(
+            ics(event("A", ":18800101T100000", "RRULE:FREQ=DAILY")),
+            datetime(2026, 12, 1), 3,
+        )
+
+        self.assertEqual(found, ["12-01 10:00", "12-02 10:00", "12-03 10:00"])
+        self.assertEqual(problems, [])
+
+    def test_old_counted_recurrence_keeps_its_absolute_count(self):
+        first = datetime(1880, 1, 1)
+        target = datetime(2026, 12, 1)
+        count = (target - first).days + 3
+        found, problems = self.days(
+            ics(
+                event(
+                    "A",
+                    ":18800101T100000",
+                    f"RRULE:FREQ=DAILY;COUNT={count}",
+                )
+            ),
+            target,
+            3,
+        )
+
+        self.assertEqual(found, ["12-01 10:00", "12-02 10:00", "12-03 10:00"])
+        self.assertEqual(problems, [])
+
+    def test_old_counted_long_events_still_overlap_the_requested_period(self):
+        first = datetime(1880, 1, 1)
+        target = datetime(2026, 12, 1)
+        count = (target - first).days
+        found, problems = self.days(
+            ics(
+                event(
+                    "A",
+                    ":18800101T100000",
+                    "DTEND:18800104T100000",
+                    f"RRULE:FREQ=DAILY;COUNT={count}",
+                )
+            ),
+            target,
+            1,
+        )
+
+        self.assertEqual(found, ["11-28 10:00", "11-29 10:00", "11-30 10:00"])
+        self.assertEqual(problems, [])
+
+    def test_zero_interval_with_count_is_reported_instead_of_raising(self):
+        found, problems = self.days(
+            ics(
+                event(
+                    "A",
+                    ":20261201T100000",
+                    "RRULE:FREQ=DAILY;INTERVAL=0;COUNT=3",
+                )
+            ),
+            datetime(2026, 12, 2),
+            1,
+        )
+
+        self.assertEqual(found, [])
+        self.assertTrue(any("cannot work out" in problem for problem in problems))
+
+    def test_different_dtstart_and_dtend_zones_keep_elapsed_overlap_duration(self):
+        text = ics(
+            event(
+                "A",
+                ";TZID=America/New_York:20260101T220000",
+                "DTEND;TZID=America/Los_Angeles:20260105T010000",
+                "RRULE:FREQ=DAILY;COUNT=4",
+            )
+        )
+
+        found, problems = agenda.between(
+            agenda.parse(text),
+            datetime(2026, 1, 5, 8, 59),
+            datetime(2026, 1, 5, 9, 0),
+        )
+
+        self.assertEqual(
+            [item.start for item in found],
+            [
+                datetime(2026, 1, 2, 3),
+                datetime(2026, 1, 3, 3),
+                datetime(2026, 1, 4, 3),
+                datetime(2026, 1, 5, 3),
+            ],
+        )
+        self.assertEqual(problems, [])
+
+    def test_overlap_lookback_uses_local_duration_across_dst(self):
+        text = ics(
+            event(
+                "A",
+                ";TZID=America/New_York:20260307T230000",
+                "DTEND;TZID=America/New_York:20260310T010000",
+                "RRULE:FREQ=DAILY;COUNT=4",
+            )
+        )
+
+        found, problems = agenda.between(
+            agenda.parse(text),
+            datetime(2026, 3, 10, 4, 30),
+            datetime(2026, 3, 10, 5, 30),
+        )
+
+        self.assertEqual(
+            [item.start for item in found],
+            [
+                datetime(2026, 3, 8, 4),
+                datetime(2026, 3, 9, 3),
+                datetime(2026, 3, 10, 3),
+            ],
+        )
+        self.assertEqual(problems, [])
+
     def test_the_local_hour_is_kept_when_the_clocks_change(self):
         text = ics(event("A", ";TZID=Europe/Paris:20261024T100000", "RRULE:FREQ=DAILY;COUNT=2"))
         self.assertEqual(self.days(text, datetime(2026, 10, 1))[0], ["10-24 08:00", "10-25 09:00"])

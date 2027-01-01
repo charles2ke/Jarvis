@@ -2,7 +2,7 @@
 
 import os
 import unittest
-from datetime import datetime
+from datetime import datetime, timedelta
 from unittest import mock
 
 from jarvis import when
@@ -69,6 +69,62 @@ class TimeReviewMoreTests(unittest.TestCase):
             when.parse("tomorrow 7", NOW)
         moment = when.parse("tomorrow 7", NOW, "am")
         self.assertEqual(moment.at, datetime(2026, 12, 30, 7))
+
+    def test_twelve_at_night_ends_the_requested_day(self):
+        cases = {
+            "12 tonight": datetime(2026, 12, 30),
+            "12 at night": datetime(2026, 12, 30),
+            "12 night": datetime(2026, 12, 30),
+            "12 at night tomorrow": datetime(2026, 12, 31),
+            "12:30 tonight": datetime(2026, 12, 30, 0, 30),
+            "12 tomorrow evening": datetime(2026, 12, 31),
+            "12pm today": datetime(2026, 12, 29, 12),
+            "12 this afternoon": datetime(2026, 12, 29, 12),
+        }
+        for text, expected in cases.items():
+            with self.subTest(text=text):
+                self.assertEqual(when.parse(text, NOW).at, expected)
+        self.jarvis.respond("set an alarm for 12 tonight")
+        self.assertEqual(self.memory.get("reminders")[0]["due"], "2026-12-30T00:00:00")
+
+    def test_twelve_evening_clarification_and_explicit_pm(self):
+        for answer, expected in (("evening", "2026-12-31T00:00:00"),
+                                 ("pm", "2026-12-30T12:00:00"),
+                                 ("afternoon", "2026-12-30T12:00:00")):
+            with self.subTest(answer=answer):
+                memory = Memory(None)
+                jarvis = Assistant(memory=memory, now=lambda: self.now, web_search="off")
+                self.assertIn("morning or in the evening", jarvis.respond("set an alarm at 12 tomorrow"))
+                jarvis.respond(answer)
+                self.assertEqual(memory.get("reminders")[0]["due"], expected)
+
+    def test_nighttime_midnight_repeats_keep_the_requested_day(self):
+        friday = datetime(2027, 1, 1, 10)
+        for expression, expected, following in (
+            ("every night at 12", datetime(2027, 1, 2), datetime(2027, 1, 3)),
+            ("every weekday at 12 at night", datetime(2027, 1, 2), datetime(2027, 1, 5)),
+            ("every friday at 12 at night", datetime(2027, 1, 2), datetime(2027, 1, 9)),
+        ):
+            with self.subTest(expression=expression):
+                moment = when.parse(expression, friday)
+                self.assertEqual(moment.at, expected)
+                self.assertEqual(when.following(moment.at, moment.repeat, expected), following)
+
+    def test_snooze_twelve_evening_clarification_keeps_date(self):
+        self.jarvis.respond("set a tea timer for 1 minute")
+        self.now += timedelta(minutes=1)
+        self.jarvis.due_notices()
+        self.assertIn("morning or in the evening", self.jarvis.respond("snooze until 12 tomorrow"))
+        self.jarvis.respond("evening")
+        self.assertEqual(self.memory.get("reminders")[0]["due"], "2026-12-31T00:00:00")
+
+    def test_weekday_night_alarm_persists_its_repeat_across_the_weekend(self):
+        self.now = datetime(2027, 1, 1, 10)
+        self.jarvis.respond("set an alarm every weekday at 12 at night")
+        self.assertEqual(self.memory.get("reminders")[0]["due"], "2027-01-02T00:00:00")
+        self.now = datetime(2027, 1, 2)
+        self.jarvis.due_notices()
+        self.assertEqual(self.memory.get("reminders")[0]["due"], "2027-01-05T00:00:00")
 
     def test_for_prefixed_clock_and_iso_date_split(self):
         task, clock = when.split("for 5pm to call mum", NOW)

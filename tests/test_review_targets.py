@@ -22,6 +22,28 @@ class AuthorizedReviewTargetTests(unittest.TestCase):
         self.assertIn("I heard: in five minutes", reply)
         self.assertIn("Alarm set", reply)
 
+    def test_listened_manual_lookup_can_reuse_a_public_transcript(self):
+        assistant = Assistant(memory=Memory(None), web_search="manual")
+        with mock.patch("jarvis.listen.transcribe", return_value="who invented the telephone"), \
+                mock.patch("jarvis.skills._web_answer",
+                           return_value=("Here is a summary.", True)) as lookup:
+            first = assistant.respond("listen")
+            self.assertIn("Say 'look it up'", first)
+            assistant.respond("look it up")
+        lookup.assert_called_once()
+        self.assertEqual(lookup.call_args.args[1], "who invented the telephone")
+        self.assertNotIn(0, assistant._context.private_turns)
+
+    def test_listened_private_signal_cannot_become_a_manual_lookup(self):
+        assistant = Assistant(memory=Memory(None), web_search="manual")
+        with mock.patch("jarvis.listen.transcribe",
+                        return_value="signal +15551234567: test results are positive"), \
+                mock.patch("jarvis.skills._web_answer") as lookup:
+            assistant.respond("listen")
+            reply = assistant.respond("look it up")
+        lookup.assert_not_called()
+        self.assertIn("What should I search the web for?", reply)
+
     def test_contacts_bare_numeric_storage_is_not_a_contact_request(self):
         for message in ("save my score as 95", "add pi as 3.14"):
             self.assertFalse(any(

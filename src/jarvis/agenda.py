@@ -9,6 +9,7 @@ instead of being guessed.
 from __future__ import annotations
 
 import calendar
+import math
 import os
 import re
 from dataclasses import dataclass, field
@@ -26,7 +27,7 @@ KEY = "calendar_file"
 ENV_VAR = "JARVIS_CALENDAR"
 MAX_BYTES = 20_000_000
 MAX_SHOWN = 30
-#: How far a repeat is followed before giving up, in steps of its rule.
+#: How far a repeat is followed after skipping periods outside the requested range.
 MAX_STEPS = 50_000
 NEXT_DAYS = 366
 
@@ -286,14 +287,12 @@ def _month_days(year: int, month: int, rule: Dict[str, str], day: int) -> List[d
     return every
 
 
-def _repeat_days(rule: Dict[str, str], first: date) -> Iterator[date]:
-    """Every day the rule names, from ``first`` on, in order and without an end."""
-
+def _period_days(rule: Dict[str, str], first: date, step: int) -> List[date]:
     frequency = rule["FREQ"]
     interval = int(rule.get("INTERVAL", "1"))
-    months = {int(part) for part in rule["BYMONTH"].split(",")} if "BYMONTH" in rule else set()
     if interval < 1:
         raise ValueError("INTERVAL")
+    months = {int(part) for part in rule["BYMONTH"].split(",")} if "BYMONTH" in rule else set()
     if frequency in ("DAILY", "WEEKLY"):
         named = rule.get("BYDAY")
         weekdays = {_WEEKDAYS[part.strip()] for part in named.split(",")} if named else set()
@@ -301,50 +300,117 @@ def _repeat_days(rule: Dict[str, str], first: date) -> Iterator[date]:
             weekdays = weekdays or {first.weekday()}
             offset = (first.weekday() - _WEEKDAYS[rule.get("WKST", "MO")]) % 7
             week = first - timedelta(days=offset)
+            days = [week + timedelta(days=7 * interval * step + index) for index in range(7)]
+        else:
+            days = [first + timedelta(days=interval * step)]
         month_days = (
             {int(part) for part in rule["BYMONTHDAY"].split(",")} if "BYMONTHDAY" in rule else set()
         )
-        for step in range(MAX_STEPS):
-            days = (
-                [week + timedelta(days=7 * interval * step + index) for index in range(7)]
-                if frequency == "WEEKLY"
-                else [first + timedelta(days=interval * step)]
-            )
-            for day in days:
-                length = calendar.monthrange(day.year, day.month)[1]
-                if (
-                    day >= first
-                    and (not weekdays or day.weekday() in weekdays)
-                    and (not months or day.month in months)
-                    and (
-                        not month_days
-                        or day.day in month_days
-                        or day.day - length - 1 in month_days
-                    )
-                ):
-                    yield day
-        return
-    for step in range(MAX_STEPS):
-        if frequency == "MONTHLY":
-            index = first.year * 12 + first.month - 1 + interval * step
-            targets = [(index // 12, index % 12 + 1)]
-            if months and targets[0][1] not in months:
-                continue
-        else:
-            year = first.year + interval * step
-            targets = [
-                (year, month)
-                for month in sorted(months or (range(1, 13) if "BYMONTHDAY" in rule else {first.month}))
-            ]
-        for year, month in targets:
-            if year > 9998:
-                return
-            for day in _month_days(year, month, rule, first.day):
-                if day >= first:
-                    yield day
+        result = []
+        for day in days:
+            length = calendar.monthrange(day.year, day.month)[1]
+            if (
+                day >= first
+                and (not weekdays or day.weekday() in weekdays)
+                and (not months or day.month in months)
+                and (
+                    not month_days
+                    or day.day in month_days
+                    or day.day - length - 1 in month_days
+                )
+            ):
+                result.append(day)
+        return result
+    if frequency == "MONTHLY":
+        index = first.year * 12 + first.month - 1 + interval * step
+        targets = [(index // 12, index % 12 + 1)]
+        if months and targets[0][1] not in months:
+            return []
+    else:
+        year = first.year + interval * step
+        targets = [
+            (year, month)
+            for month in sorted(months or (range(1, 13) if "BYMONTHDAY" in rule else {first.month}))
+        ]
+    result = []
+    for year, month in targets:
+        if year > 9998:
+            return []
+        result.extend(day for day in _month_days(year, month, rule, first.day) if day >= first)
+    return result
 
 
-def _starts(entry: _Entry, until: datetime, problems: List[str]) -> Iterator[datetime]:
+def _cycle_steps(rule: Dict[str, str]) -> int:
+    interval = int(rule.get("INTERVAL", "1"))
+    if interval < 1:
+        raise ValueError("INTERVAL")
+    frequency = rule["FREQ"]
+    if frequency == "DAILY":
+        return 146097 // math.gcd(interval, 146097)
+    if frequency == "WEEKLY":
+        return 146097 // math.gcd(7 * interval, 146097)
+    if frequency == "MONTHLY":
+        return 4800 // math.gcd(interval, 4800)
+    return 400 // math.gcd(interval, 400)
+
+
+def _step_at_or_before(rule: Dict[str, str], first: date, target: date) -> int:
+    interval = int(rule.get("INTERVAL", "1"))
+    if interval < 1:
+        raise ValueError("INTERVAL")
+    frequency = rule["FREQ"]
+    if frequency == "DAILY":
+        return max(0, (target - first).days // interval)
+    if frequency == "WEEKLY":
+        offset = (first.weekday() - _WEEKDAYS[rule.get("WKST", "MO")]) % 7
+        week = first - timedelta(days=offset)
+        return max(0, (target - week).days // (7 * interval))
+    if frequency == "MONTHLY":
+        distance = (target.year - first.year) * 12 + target.month - first.month
+        return max(0, distance // interval)
+    return max(0, (target.year - first.year) // interval)
+
+
+def _count_before_step(rule: Dict[str, str], first: date, steps: int) -> int:
+    """Count recurrence instances in skipped periods without expanding each one."""
+
+    if not steps:
+        return 0
+    if rule["FREQ"] == "DAILY" and not {"BYDAY", "BYMONTHDAY", "BYMONTH"} & rule.keys():
+        return steps
+    count = len(_period_days(rule, first, 0))
+    remaining = steps - 1
+    cycle = _cycle_steps(rule)
+    if remaining < cycle:
+        return count + sum(len(_period_days(rule, first, step)) for step in range(1, steps))
+    cycle_count = sum(len(_period_days(rule, first, step)) for step in range(1, cycle + 1))
+    cycles, remainder = divmod(remaining, cycle)
+    count += cycles * cycle_count
+    first_remainder_step = 1 + cycles * cycle
+    return count + sum(
+        len(_period_days(rule, first, step))
+        for step in range(first_remainder_step, first_remainder_step + remainder)
+    )
+
+
+def _repeat_days(rule: Dict[str, str], first: date, from_day: Optional[date] = None) -> Iterator[date]:
+    """Every day the rule names, from ``first`` on, in order and without an end."""
+
+    interval = int(rule.get("INTERVAL", "1"))
+    if interval < 1:
+        raise ValueError("INTERVAL")
+    first_step = _step_at_or_before(rule, first, from_day) if from_day else 0
+    for step in range(first_step, first_step + MAX_STEPS):
+        if rule["FREQ"] == "MONTHLY" and (first.year * 12 + first.month - 1 + interval * step) // 12 > 9998:
+            return
+        if rule["FREQ"] == "YEARLY" and first.year + interval * step > 9998:
+            return
+        yield from _period_days(rule, first, step)
+
+
+def _starts(
+    entry: _Entry, until: datetime, problems: List[str], from_: Optional[datetime] = None
+) -> Iterator[datetime]:
     """Each start of ``entry`` in its own zone, up to the local time ``until``."""
 
     start = entry.event.start
@@ -371,8 +437,20 @@ def _starts(entry: _Entry, until: datetime, problems: List[str]) -> Iterator[dat
         if "UNTIL" in rule:
             moment, is_date = _moment(rule["UNTIL"], entry.zone)
             last = _local(moment) + (timedelta(days=1, seconds=-1) if is_date else timedelta(0))
-        seen = 0
-        for day in _repeat_days(rule, start.date()):
+        from_day = None
+        if from_ is not None:
+            lower = from_.astimezone(entry.zone).replace(tzinfo=None) if entry.zone else _local(from_)
+            try:
+                from_day = (lower - (entry.event.end - start) - timedelta(days=1)).date()
+            except OverflowError:
+                from_day = date.min
+        first_step = _step_at_or_before(rule, start.date(), from_day) if from_day else 0
+        seen = _count_before_step(rule, start.date(), first_step) if count is not None else 0
+        if count is None or seen < count:
+            days = _repeat_days(rule, start.date(), from_day)
+        else:
+            days = ()
+        for day in days:
             moment = datetime.combine(day, start.time(), start.tzinfo)
             here = _local(moment)
             if (count is not None and seen >= count) or (last and here > last) or here > until:
@@ -397,7 +475,7 @@ def between(calendar_: Calendar, start: datetime, end: datetime) -> Tuple[List[E
         span = entry.event.end - entry.event.start
         noted: List[str] = []
         try:
-            for moment in _starts(entry, end, noted):
+            for moment in _starts(entry, end, noted, start):
                 here = _local(moment)
                 if here in entry.skipped or (entry.replaces is None and (entry.uid, here) in replaced):
                     continue

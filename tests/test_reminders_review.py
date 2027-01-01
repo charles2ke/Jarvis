@@ -5,6 +5,7 @@ import unittest
 from datetime import datetime, timedelta
 from unittest import mock
 
+from jarvis import reminders, when
 from jarvis.assistant import Assistant
 from jarvis.memory import Memory
 
@@ -194,6 +195,28 @@ class ReminderReviewTests(unittest.TestCase):
         entries = self.memory.get("reminders")
         self.assertEqual([entry["text"] for entry in entries], ["pasta"])
 
+    def test_direct_numeric_cancel_keeps_list_identity_after_delivery(self):
+        self.say("set a tea timer for 3 minutes")
+        self.say("set an egg timer for 5 minutes")
+        self.say("set a pasta timer for 7 minutes")
+        listed = self.say("list timers")
+        self.assertIn("2. Timer: egg", listed)
+
+        self.now += timedelta(minutes=3)
+        self.assertEqual(self.jarvis.due_reminders(), ["Timer: tea."])
+        reply = self.say("cancel timer 2")
+
+        self.assertIn("Cancelled: Timer: egg", reply)
+        entries = self.memory.get("reminders")
+        self.assertEqual([entry["text"] for entry in entries], ["pasta"])
+
+    def test_direct_numeric_cancel_does_not_use_an_unshown_number(self):
+        self.say("set a tea timer for 3 minutes")
+        self.say("list timers")
+        self.say("set an egg timer for 5 minutes")
+        self.assertNotIn("Cancelled:", self.say("cancel timer 2"))
+        self.assertEqual({entry["text"] for entry in self.memory.get("reminders")}, {"tea", "egg"})
+
     def test_reprompt_after_tea_fires_keeps_original_choice_numbers(self):
         self.say("set a tea timer for 3 minutes")
         self.say("set an egg timer for 5 minutes")
@@ -205,6 +228,20 @@ class ReminderReviewTests(unittest.TestCase):
         self.assertIn("2. Timer: egg", reply)
         self.assertIn("3. Timer: pasta", reply)
         self.assertNotIn("1. Timer:", reply)
+
+    def test_end_repeat_choices_keep_their_occurrence_identity(self):
+        due = datetime(2026, 12, 29, 23, 30)
+        weekdays_end = when.WEEKDAYS_END
+        weekly_end = when.WEEKLY_END
+        shown = {"kind": "alarm", "text": "night", "due": due, "repeat": weekdays_end}
+        after_midnight_occurrence = {**shown, "due": due + timedelta(days=1)}
+        self.assertTrue(reminders._same_choice(after_midnight_occurrence, shown))
+
+        shown["repeat"] = weekly_end
+        following_week = {**shown, "due": due + timedelta(days=7)}
+        wrong_weekday = {**shown, "due": due + timedelta(days=1)}
+        self.assertTrue(reminders._same_choice(following_week, shown))
+        self.assertFalse(reminders._same_choice(wrong_weekday, shown))
 
     def test_cancel_text_followup_rejects_bedtime_when_not_offered(self):
         self.say("set an alarm called tea at 7am")
