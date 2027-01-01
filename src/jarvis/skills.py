@@ -788,6 +788,8 @@ def _web_answer(
     query = (terms or websearch.search_terms(question) or question).strip()
     if _never_search(context, question, query):
         return CRISIS_RESPONSE, True
+    if len(context.history) in context.private_turns:
+        return FALLBACK_RESPONSE, False
     try:
         provider = websearch.PROVIDER_NAMES[websearch.choose_provider()]
         if context.notify is not None:
@@ -846,11 +848,13 @@ def answer_unknown(text: str, context: SkillContext) -> Optional[str]:
     from_sources = _known_answer(context, text)
     if from_sources is not None:
         return from_sources
+    if _never_search(context, text):
+        return CRISIS_RESPONSE
+    if len(context.history) in context.private_turns:
+        return None
     mode = _web_mode(context)
     if mode == "off":
         return None
-    if _never_search(context, text):
-        return CRISIS_RESPONSE
     if mode == "manual":
         return f"I do not know that offline. {_LOOK_IT_UP}"
     reply, answered = _web_answer(context, text)

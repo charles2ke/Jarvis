@@ -13,7 +13,7 @@ from unittest import mock
 
 from project_support import fake_project
 
-from jarvis import alerts, briefing, listen, notifications, translate, when
+from jarvis import alerts, briefing, listen, notifications, signalmessenger, translate, when
 from jarvis.assistant import Assistant
 from jarvis.memory import Memory
 from jarvis.skills import CRISIS_RESPONSE, FALLBACK_RESPONSE
@@ -256,6 +256,25 @@ class WhyTests(EverydayTestCase):
         )
         reply = self.say("signal +15551234567: hello", "no, I meant greeting")
         self.assertNotIn("Hello. I am Jarvis", reply)
+
+    def test_polite_correction_preserves_original_signal_message_route(self):
+        corrections = (
+            "no, I meant signal +15551234567: one times two",
+            "please no, I meant signal +15551234567: one times two",
+            "I meant signal +15551234567: one times two",
+            "please, I meant signal +15551234567: one times two",
+        )
+        for correction in corrections:
+            with self.subTest(correction=correction), mock.patch.object(
+                signalmessenger, "send", return_value="Sent the Signal message."
+            ) as sent:
+                self.say("what is 2 + 2?")
+                reply = self.say(correction)
+                self.assertEqual(reply, "Sent the Signal message.")
+                sent.assert_called_once()
+                recipient, text = sent.call_args.args[:2]
+                self.assertEqual(recipient.value, "+15551234567")
+                self.assertEqual(text, "one times two")
 
 
 class ReminderTests(EverydayTestCase):

@@ -19,6 +19,7 @@ from jarvis import (
 from jarvis.memory import Memory
 from jarvis.nl import normalize
 from jarvis.skills import (
+    CRISIS_RESPONSE,
     FALLBACK_RESPONSE,
     SkillContext,
     SkillRegistry,
@@ -49,6 +50,27 @@ _NEVER_AN_ANSWER = frozenset(
         "emergency-share",
     }
 )
+
+
+class _FollowUpPrivateTurns(set):
+    """Track privacy marks made while a follow-up is being considered."""
+
+    def __init__(self, turns):
+        super().__init__(turns)
+        self.added = set()
+
+    def add(self, turn):
+        self.added.add(turn)
+        super().add(turn)
+
+    def update(self, *others):
+        for other in others:
+            for turn in other:
+                self.add(turn)
+
+    def __ior__(self, other):
+        self.update(other)
+        return self
 
 
 class Assistant:
@@ -154,7 +176,23 @@ class Assistant:
             return "Okay, never mind."
         skill = self.registry.get(pending.skill)
         if skill is not None and skill.follow_up is not None and not urgent:
-            reply = skill.follow_up(text, pending.data, context)
+            # A callback may delegate before deciding whether it accepted the answer.
+            turn = len(context.history)
+            private_turns = context.private_turns
+            scoped_turns = _FollowUpPrivateTurns(private_turns)
+            set.add(scoped_turns, turn)
+            context.private_turns = scoped_turns
+            reply = None
+            completed = False
+            try:
+                reply = skill.follow_up(text, pending.data, context)
+                completed = True
+            finally:
+                context.private_turns = private_turns
+                if completed:
+                    private_turns.update(index for index in scoped_turns if index != turn)
+                    if reply is not None or turn in scoped_turns.added:
+                        private_turns.add(turn)
             if reply is not None:
                 self._private = True
                 self.memory.set_session(
@@ -184,6 +222,9 @@ class Assistant:
             resolved = self._resolve(text)
         if resolved is None:
             self.memory.set_session(dialogue.LAST_ROUTE_KEY, dialogue.Route(text, None))
+            if len(context.history) in context.private_turns:
+                if _never_search(context, text):
+                    return CRISIS_RESPONSE
             return answer_unknown(text, context) or FALLBACK_RESPONSE
         skill, match = resolved
         skill_private = skill.private

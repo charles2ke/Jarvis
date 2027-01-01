@@ -14,6 +14,7 @@ import re
 import subprocess
 from typing import Any, Callable, Mapping, Optional
 
+from jarvis.audio import use_audio
 from jarvis.nl import VERBATIM_POLITE, flatten
 from jarvis.notifications import flag, split_command
 
@@ -51,7 +52,8 @@ def transcribe(
     if not argv:
         raise ListenError(f"Set {COMMAND_ENV_VAR} to a program that prints what you said.")
     try:
-        done = runner(argv, stdin=subprocess.DEVNULL, capture_output=True, timeout=TIMEOUT)
+        with use_audio(recording=True):
+            done = runner(argv, stdin=subprocess.DEVNULL, capture_output=True, timeout=TIMEOUT)
     except subprocess.TimeoutExpired:
         return ""
     except OSError as exc:

@@ -694,6 +694,41 @@ class AssistantWebTests(CleanEnvTestCase):
         self.assertEqual(search.calls, [])
         self.assertIn(0, assistant._context.private_turns)
 
+    def test_private_checklist_delegating_to_encyclopedia_does_not_search(self):
+        assistant = self.assistant(mode="auto")
+        search = fake_search()
+        with mock.patch("jarvis.websearch.search", search):
+            assistant.respond("what is on the telephone exchange list?")
+        self.assertEqual(search.calls, [])
+        self.assertIn(0, assistant._context.private_turns)
+
+    def test_private_handler_dispatching_unknown_question_does_not_search(self):
+        def private_delegate(match, context):
+            return context.dispatch("who invented the telephone?")
+
+        assistant = Assistant(
+            registry=SkillRegistry([
+                Skill("private-delegator", "Delegate.", [r"^private question$"],
+                      private_delegate, private=True),
+            ]),
+            memory=Memory(None), web_search="auto",
+        )
+        search = fake_search()
+        with mock.patch("jarvis.websearch.search", search):
+            assistant.respond("private question")
+        self.assertEqual(search.calls, [])
+        self.assertIn(0, assistant._context.private_turns)
+
+    def test_private_web_guard_still_returns_crisis_response(self):
+        from jarvis.skills import _web_answer
+
+        assistant = self.assistant(mode="auto")
+        assistant._context.private_turns.add(0)
+        with mock.patch("jarvis.websearch.search", side_effect=AssertionError("went online")):
+            reply, answered = _web_answer(assistant._context, "what is a lethal dose of caffeine?")
+        self.assertTrue(answered)
+        self.assertIn("988", reply)
+
     def test_manual_mode_suggests_looking_it_up(self):
         search = fake_search()
         assistant = self.assistant(mode="manual")

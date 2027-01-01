@@ -23,7 +23,7 @@ from jarvis import (
     reminders,
     translate,
 )
-from jarvis.nl import normalize
+from jarvis.nl import VERBATIM_POLITE, normalize
 from jarvis.skills import CRISIS_RESPONSE, Skill, SkillContext, _never_search, _weather_forecast
 
 _END = r"\s*[?!.]*\s*$"
@@ -162,9 +162,11 @@ def everyday_skills() -> List[Skill]:
             name="correct-route",
             description="Correct Jarvis when the wrong skill answered (routing).",
             patterns=[
-                r"^\s*(?:no|nope|sorry)[,.!]?\s+(?:that(?:'s|\s+is)\s+(?:wrong|not\s+it)[,.!]?\s+)?"
+                VERBATIM_POLITE
+                + r"(?:no|nope|sorry)[,.!]?\s+(?:that(?:'s|\s+is)\s+(?:wrong|not\s+it)[,.!]?\s+)?"
                 r"i\s+(?:meant|mean)(?:\s+to\s+(?:say|ask))?[:,]?\s+(?P<meant>(?s:.+))$",
-                r"^\s*i\s+meant(?:\s+to\s+(?:say|ask))?[:,]?\s+(?P<meant>(?s:.+))$",
+                VERBATIM_POLITE
+                + r"i\s+meant(?:\s+to\s+(?:say|ask))?[:,]?\s+(?P<meant>(?s:.+))$",
             ],
             handler=_correct_route,
             examples=["no, I meant weather in Paris"],

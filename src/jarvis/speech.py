@@ -18,12 +18,12 @@ import re
 import shlex
 import shutil
 import subprocess
-import threading
 from dataclasses import dataclass
 from typing import Callable, Dict, List, Optional, Sequence, Tuple
 
+from jarvis.audio import use_audio
+
 DEFAULT_TIMEOUT = 60.0
-_SPEECH_LOCK = threading.Lock()
 VOICE_ENV = "JARVIS_TTS_VOICE"
 RATE_ENV = "JARVIS_TTS_RATE"
 COMMAND_ENV = "JARVIS_TTS_COMMAND"
@@ -311,7 +311,7 @@ def speak(
         raise _no_program()
 
     try:
-        with _SPEECH_LOCK:
+        with use_audio():
             subprocess.run(
                 voice.arguments(words, settings),
                 input=None if voice.text_as_argument else words,

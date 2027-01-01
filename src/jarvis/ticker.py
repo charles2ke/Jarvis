@@ -7,6 +7,8 @@ import time
 from collections import deque
 from typing import Any, Callable, Deque, Iterable, List, Optional, Sequence
 
+from jarvis.audio import SpeechReservation
+
 Copy = Callable[[str], Optional[str]]
 
 #: Copies that may wait for one slow program; more than all saved reminders.
@@ -18,19 +20,37 @@ def _thread(target: Callable[..., None], name: str, *args: object) -> threading.
     return threading.Thread(target=target, name=f"jarvis-{name}", args=args, daemon=True)
 
 
+class _QueuedSpeech:
+    def __init__(self, task: Callable[[], None]) -> None:
+        self._task = task
+        self._reservation = SpeechReservation()
+
+    def __call__(self) -> None:
+        try:
+            self._task()
+        finally:
+            self.cancel()
+
+    def cancel(self) -> None:
+        self._reservation.release()
+
+
 class _Lane:
     """Passes notices to one ``copy``, in order, on a thread of its own."""
 
     def __init__(
         self, copy: Callable[[Any], Optional[str]], show: Callable[[str], None], name: str,
         error: str = "a reminder could not be delivered",
+        discard: Optional[Callable[[Any], None]] = None,
     ) -> None:
         self._copy = copy
         self._show = show
         self._error = error
+        self._discard = discard
         self._waiting: Deque[Any] = deque()
         self._changed = threading.Condition()
         self._busy = False
+        self._current: Any = None
         self._closing = False
         self._done = False
         self._abandoned = False
@@ -41,7 +61,10 @@ class _Lane:
         """Queue ``text`` without waiting; ``False`` when too many are waiting."""
 
         with self._changed:
-            if self._closing or len(self._waiting) >= _MAX_WAITING:
+            if (
+                self._closing or self._done or self._failure is not None
+                or len(self._waiting) >= _MAX_WAITING
+            ):
                 return False
             self._waiting.append(text)
             self._changed.notify_all()
@@ -77,8 +100,17 @@ class _Lane:
                 return len(self._waiting) + self._busy
             self._abandoned = True
             unfinished = len(self._waiting) + self._busy
+            if self._busy and self._discard is not None:
+                # The task may outlive shutdown; audio use remains serialized.
+                self._discard(self._current)
+            self._discard_waiting()
             self._waiting.clear()
             return unfinished
+
+    def _discard_waiting(self) -> None:
+        if self._discard is not None:
+            for item in self._waiting:
+                self._discard(item)
 
     def _run(self) -> None:
         try:
@@ -86,6 +118,7 @@ class _Lane:
         except BaseException as exc:
             with self._changed:
                 self._failure = exc
+                self._discard_waiting()
             raise
         finally:
             with self._changed:
@@ -100,6 +133,7 @@ class _Lane:
                     return
                 text = self._waiting.popleft()
                 self._busy = True
+                self._current = text
             try:
                 problem = self._copy(text)
             except Exception as exc:  # one failed copy must not stop the next
@@ -110,6 +144,7 @@ class _Lane:
                 self._show(problem)
             with self._changed:
                 self._busy = False
+                self._current = None
                 self._changed.notify_all()
 
 
@@ -157,7 +192,10 @@ class Ticker:
         ]
         self._spoken = spoken
         self._speech_lane = (
-            _Lane(lambda task: task(), self._display, "speech", "speech unavailable")
+            _Lane(
+                lambda task: task(), self._display, "speech", "speech unavailable",
+                discard=lambda task: task.cancel(),
+            )
             if spoken is not None else None
         )
         if self._speech_lane is not None:
@@ -210,7 +248,14 @@ class Ticker:
         except Exception as exc:
             self._display(f"(speech unavailable: {exc})")
             return
-        if not self._speech_lane.offer(task):
+        queued = _QueuedSpeech(task)
+        try:
+            accepted = self._speech_lane.offer(queued)
+        except BaseException:
+            queued.cancel()
+            raise
+        if not accepted:
+            queued.cancel()
             self._display("(Too many spoken copies are waiting, so I did not pass that one on.)")
 
     def wait_for_speech(self) -> None:

@@ -1,17 +1,20 @@
 """Regression coverage for prompt reminder delivery and ticker shutdown."""
 
 import io
+import re
+import subprocess
 import threading
 import unittest
 from contextlib import redirect_stdout
 from datetime import datetime
+from types import SimpleNamespace
 from unittest import mock
 
-from jarvis import tui
+from jarvis import listen, speech, tui
 from jarvis.assistant import Assistant
 from jarvis.cli import main
 from jarvis.memory import Memory
-from jarvis.ticker import Ticker
+from jarvis.ticker import Ticker, _Lane
 
 
 class TickerDeliveryReviewTests(unittest.TestCase):
@@ -591,6 +594,388 @@ class SharedSpeechTests(unittest.TestCase):
             self.assertFalse(thread.is_alive())
         self.assertTrue(second_listen.is_set())
         self.assertEqual(result, [0])
+
+    def test_recording_defers_reminder_speech_in_both_listen_modes(self):
+        for continuous in (False, True):
+            with self.subTest(continuous=continuous):
+                recording = threading.Event()
+                release = threading.Event()
+                shown = threading.Event()
+                speech_attempted = threading.Event()
+                spoken = threading.Event()
+                assistant, ready = self.assistant()
+
+                class ListeningAssistant(assistant):
+                    def respond(self, text):
+                        if text == "listen":
+                            match = re.match(listen.PATTERNS[0], text)
+                            return listen.handle(match, SimpleNamespace(notify=None, dispatch=None))
+                        return super().respond(text)
+
+                def runner(*_args, **_kwargs):
+                    recording.set()
+                    release.wait(5)
+                    return SimpleNamespace(returncode=0, stdout=b"exit" if continuous else b"hello")
+
+                original_transcribe = listen.transcribe
+
+                def transcribe(*_args):
+                    return original_transcribe(
+                        {"JARVIS_STT_ENABLED": "1", "JARVIS_STT_COMMAND": "hear"}, runner
+                    )
+
+                output = io.StringIO()
+                write = output.write
+
+                def observe(text):
+                    result = write(text)
+                    if "Reminder: test." in text:
+                        shown.set()
+                    return result
+
+                output.write = observe
+                voice = mock.Mock(text_as_argument=True)
+                voice.arguments.return_value = ["speak"]
+                voice.environment.return_value = {}
+
+                def available_voice():
+                    speech_attempted.set()
+                    return voice
+
+                inputs = iter(["listen", "exit"])
+                result = []
+                args = ["--no-memory", "--speak", "--web-search", "off"]
+                if continuous:
+                    args.append("--listen")
+
+                with (
+                    mock.patch("jarvis.cli.Assistant", ListeningAssistant),
+                    mock.patch("jarvis.cli.Ticker", side_effect=self.fast_ticker),
+                    mock.patch("jarvis.listen.transcribe", side_effect=transcribe),
+                    mock.patch("jarvis.speech.available_voice", side_effect=available_voice),
+                    mock.patch("jarvis.speech.subprocess.run", side_effect=lambda *a, **k: spoken.set()),
+                    mock.patch("jarvis.cli.sys.stdin", mock.Mock(isatty=lambda: True)),
+                    mock.patch("builtins.input", side_effect=lambda _: next(inputs)),
+                    redirect_stdout(output),
+                ):
+                    thread = threading.Thread(target=lambda: result.append(main(args)), daemon=True)
+                    thread.start()
+                    try:
+                        self.assertTrue(recording.wait(2))
+                        ready.set()
+                        self.assertTrue(shown.wait(2))
+                        self.assertTrue(speech_attempted.wait(2))
+                        self.assertFalse(spoken.wait(0.1))
+                    finally:
+                        release.set()
+                        thread.join(3)
+                    self.assertFalse(thread.is_alive())
+                self.assertEqual(result, [0])
+                self.assertTrue(spoken.is_set())
+
+    def test_one_shot_recording_waits_for_active_speech(self):
+        speaking = threading.Event()
+        release = threading.Event()
+        attempting = threading.Event()
+        recording = threading.Event()
+        assistant, ready = self.assistant()
+
+        class ListeningAssistant(assistant):
+            def respond(self, text):
+                if text == "listen":
+                    match = re.match(listen.PATTERNS[0], text)
+                    return listen.handle(match, SimpleNamespace(notify=None, dispatch=None))
+                return super().respond(text)
+
+        def say(*_args, **_kwargs):
+            speaking.set()
+            release.wait(5)
+
+        def runner(*_args, **_kwargs):
+            recording.set()
+            return SimpleNamespace(returncode=0, stdout=b"hello")
+
+        original_transcribe = listen.transcribe
+
+        def transcribe(*_args):
+            attempting.set()
+            return original_transcribe(
+                {"JARVIS_STT_ENABLED": "1", "JARVIS_STT_COMMAND": "hear"}, runner
+            )
+
+        def ask(_prompt):
+            if not ready.is_set():
+                ready.set()
+                if not speaking.wait(2):
+                    raise AssertionError("reminder speech did not start")
+                return "listen"
+            return "exit"
+
+        voice = mock.Mock(text_as_argument=True)
+        voice.arguments.return_value = ["speak"]
+        voice.environment.return_value = {}
+        result = []
+        with (
+            mock.patch("jarvis.cli.Assistant", ListeningAssistant),
+            mock.patch("jarvis.cli.Ticker", side_effect=self.fast_ticker),
+            mock.patch("jarvis.listen.transcribe", side_effect=transcribe),
+            mock.patch("jarvis.speech.available_voice", return_value=voice),
+            mock.patch("jarvis.speech.subprocess.run", side_effect=say),
+            mock.patch("jarvis.cli.sys.stdin", mock.Mock(isatty=lambda: True)),
+            mock.patch("builtins.input", side_effect=ask),
+            redirect_stdout(io.StringIO()),
+        ):
+            thread = threading.Thread(
+                target=lambda: result.append(main(["--no-memory", "--speak", "--web-search", "off"])),
+                daemon=True,
+            )
+            thread.start()
+            try:
+                self.assertTrue(speaking.wait(2))
+                self.assertTrue(attempting.wait(2))
+                self.assertFalse(recording.wait(0.1))
+            finally:
+                release.set()
+                thread.join(3)
+            self.assertFalse(thread.is_alive())
+        self.assertTrue(recording.is_set())
+        self.assertEqual(result, [0])
+
+    def test_one_shot_waits_for_speech_queued_before_worker_starts(self):
+        queued = threading.Event()
+        start_worker = threading.Event()
+        speaking = threading.Event()
+        finish_speech = threading.Event()
+        attempting = threading.Event()
+        recording = threading.Event()
+        assistant, ready = self.assistant()
+        original_serve = _Lane._serve
+        original_offer = _Lane.offer
+        original_transcribe = listen.transcribe
+
+        class ListeningAssistant(assistant):
+            def respond(self, text):
+                if text == "listen":
+                    match = re.match(listen.PATTERNS[0], text)
+                    return listen.handle(match, SimpleNamespace(notify=None, dispatch=None))
+                return super().respond(text)
+
+        def serve(lane):
+            if lane.thread.name == "jarvis-speech":
+                start_worker.wait(5)
+            original_serve(lane)
+
+        def offer(lane, item):
+            accepted = original_offer(lane, item)
+            if accepted and lane.thread.name == "jarvis-speech":
+                queued.set()
+            return accepted
+
+        def transcribe(*_args):
+            attempting.set()
+
+            def runner(*_args, **_kwargs):
+                recording.set()
+                return SimpleNamespace(returncode=0, stdout=b"hello")
+
+            return original_transcribe(
+                {"JARVIS_STT_ENABLED": "1", "JARVIS_STT_COMMAND": "hear"}, runner
+            )
+
+        def say(*_args, **_kwargs):
+            speaking.set()
+            finish_speech.wait(5)
+
+        def ask(_prompt):
+            if not ready.is_set():
+                ready.set()
+                if not queued.wait(2):
+                    raise AssertionError("reminder speech was not queued")
+                return "listen"
+            return "exit"
+
+        voice = mock.Mock(text_as_argument=True)
+        voice.arguments.return_value = ["speak"]
+        voice.environment.return_value = {}
+        output = io.StringIO()
+        result = []
+        with (
+            mock.patch("jarvis.cli.Assistant", ListeningAssistant),
+            mock.patch("jarvis.cli.Ticker", side_effect=self.fast_ticker),
+            mock.patch.object(_Lane, "_serve", new=serve),
+            mock.patch.object(_Lane, "offer", new=offer),
+            mock.patch("jarvis.listen.transcribe", side_effect=transcribe),
+            mock.patch("jarvis.speech.available_voice", return_value=voice),
+            mock.patch("jarvis.speech.subprocess.run", side_effect=say),
+            mock.patch("jarvis.cli.sys.stdin", mock.Mock(isatty=lambda: True)),
+            mock.patch("builtins.input", side_effect=ask),
+            redirect_stdout(output),
+        ):
+            thread = threading.Thread(
+                target=lambda: result.append(main(["--no-memory", "--speak", "--web-search", "off"])),
+                daemon=True,
+            )
+            thread.start()
+            try:
+                self.assertTrue(attempting.wait(2))
+                self.assertIn("Reminder: test.", output.getvalue())
+                self.assertFalse(recording.wait(0.1))
+                start_worker.set()
+                self.assertTrue(speaking.wait(2))
+                self.assertFalse(recording.wait(0.1))
+            finally:
+                start_worker.set()
+                finish_speech.set()
+                thread.join(3)
+            self.assertFalse(thread.is_alive())
+        self.assertTrue(recording.is_set())
+        self.assertEqual(result, [0])
+
+    def test_recording_failure_releases_audio_for_speech(self):
+        def fail(*_args, **_kwargs):
+            raise subprocess.TimeoutExpired("hear", 1)
+
+        self.assertEqual(
+            listen.transcribe({"JARVIS_STT_ENABLED": "1", "JARVIS_STT_COMMAND": "hear"}, fail),
+            "",
+        )
+        voice = mock.Mock(text_as_argument=True)
+        voice.arguments.return_value = ["speak"]
+        voice.environment.return_value = {}
+        with (
+            mock.patch("jarvis.speech.available_voice", return_value=voice),
+            mock.patch("jarvis.speech.subprocess.run") as run,
+        ):
+            speech.speak("hello")
+        run.assert_called_once()
+
+    def test_discarded_and_rejected_speech_do_not_block_recording(self):
+        shown = []
+        ticker = Ticker(lambda: [], shown.append, spoken=lambda _text: lambda: None)
+        with mock.patch("jarvis.ticker._MAX_WAITING", 1):
+            ticker.say("waiting")
+            ticker.say("rejected")
+            self.assertEqual(ticker._speech_lane.close(0), 1)
+            ticker.say("closed")
+        self.assertEqual(len(shown), 2)
+
+        finished = threading.Event()
+
+        def record():
+            listen.transcribe(
+                {"JARVIS_STT_ENABLED": "1", "JARVIS_STT_COMMAND": "hear"},
+                lambda *_args, **_kwargs: SimpleNamespace(returncode=0, stdout=b"hello"),
+            )
+            finished.set()
+
+        thread = threading.Thread(target=record, daemon=True)
+        thread.start()
+        self.assertTrue(finished.wait(2))
+        thread.join(2)
+
+    def test_failed_speech_worker_releases_pending_reservations(self):
+        started = threading.Event()
+        release = threading.Event()
+        finished = threading.Event()
+        shown = []
+
+        def prepare(text):
+            def deliver():
+                if text == "bad":
+                    started.set()
+                    release.wait(5)
+                    raise ValueError("no voice")
+            return deliver
+
+        def show(text):
+            if "speech unavailable" in text:
+                raise BrokenPipeError("screen gone")
+            shown.append(text)
+
+        ticker = Ticker(lambda: [], show, spoken=prepare)
+        with mock.patch("threading.excepthook"):
+            ticker._speech_lane.thread.start()
+            try:
+                ticker.say("bad")
+                self.assertTrue(started.wait(2))
+                ticker.say("waiting")
+            finally:
+                release.set()
+                ticker._speech_lane.thread.join(2)
+            self.assertFalse(ticker._speech_lane.thread.is_alive())
+        ticker.say("after failure")
+        self.assertEqual(len(shown), 1)
+
+        def record():
+            listen.transcribe(
+                {"JARVIS_STT_ENABLED": "1", "JARVIS_STT_COMMAND": "hear"},
+                lambda *_args, **_kwargs: SimpleNamespace(returncode=0, stdout=b"hello"),
+            )
+            finished.set()
+
+        thread = threading.Thread(target=record, daemon=True)
+        thread.start()
+        self.assertTrue(finished.wait(2))
+        thread.join(2)
+        self.assertEqual(ticker._speech_lane.close(0), 2)
+
+    def test_abandoned_busy_speech_does_not_leak_or_overlap_recording(self):
+        task_started = threading.Event()
+        continue_task = threading.Event()
+        recording = threading.Event()
+        finish_recording = threading.Event()
+        speech_attempted = threading.Event()
+        spoken = threading.Event()
+
+        def deliver():
+            task_started.set()
+            continue_task.wait(5)
+            speech.speak("hello")
+
+        def runner(*_args, **_kwargs):
+            recording.set()
+            finish_recording.wait(5)
+            return SimpleNamespace(returncode=0, stdout=b"hello")
+
+        def record():
+            listen.transcribe(
+                {"JARVIS_STT_ENABLED": "1", "JARVIS_STT_COMMAND": "hear"}, runner
+            )
+
+        voice = mock.Mock(text_as_argument=True)
+        voice.arguments.return_value = ["speak"]
+        voice.environment.return_value = {}
+
+        def available_voice():
+            speech_attempted.set()
+            return voice
+
+        ticker = Ticker(lambda: [], lambda _text: None, spoken=lambda _text: deliver)
+        thread = threading.Thread(target=record, daemon=True)
+        with (
+            mock.patch("jarvis.speech.available_voice", side_effect=available_voice),
+            mock.patch("jarvis.speech.subprocess.run", side_effect=lambda *a, **k: spoken.set()),
+        ):
+            ticker._speech_lane.thread.start()
+            try:
+                ticker.say("hello")
+                self.assertTrue(task_started.wait(2))
+                ticker.say("waiting")
+                self.assertEqual(ticker._speech_lane.close(0), 2)
+                thread.start()
+                self.assertTrue(recording.wait(2))
+                continue_task.set()
+                self.assertTrue(speech_attempted.wait(2))
+                self.assertFalse(spoken.wait(0.1))
+            finally:
+                continue_task.set()
+                finish_recording.set()
+                if thread.ident is not None:
+                    thread.join(2)
+                ticker._speech_lane.thread.join(2)
+            self.assertFalse(thread.is_alive())
+            self.assertFalse(ticker._speech_lane.thread.is_alive())
+        self.assertTrue(spoken.is_set())
 
     def test_speech_shutdown_reports_and_discards_unfinished_queue(self):
         shown = []
