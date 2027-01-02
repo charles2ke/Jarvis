@@ -3189,6 +3189,10 @@ _SIGNAL_NAME = (
     r"|boosters?|flares?|flow|paths?|pathways?|transduction|intelligence|noise|levels?|loss"
     r"|lights?|flags?|words?|quality|app|messenger)\b)[^\W\d_][\w'\u2019.-]*(?:\s+[\w'\u2019.-]+){0,3})"
 )
+_SIGNAL_EXPLICIT_NAME = (
+    r"(?P<recipient>(?!u\s*:|@|username\s+)"
+    r"[^\W\d_][\w'\u2019.-]*(?:\s+[\w'\u2019.-]+){0,3})"
+)
 _SIGNAL_SAVED = tuple(
     pattern
     for prefix in ("", r"(?:" + _SIGNAL_NOUN + r"\s+)?(?:to\s+)?")
@@ -3563,6 +3567,14 @@ def build_default_registry(memory: Optional[Memory] = None) -> SkillRegistry:
                     + r"signal\s+(?:" + _SIGNAL_NOUN + r"\s+)?(?:to\s+)?"
                     r"(?P<recipient>(?:u:|@|username\s+)[^:\n]*?)\s*:(?!\d)\s*"
                     r"(?P<message>(?s:.*?))\s*$",
+                    _VERBATIM_POLITE
+                    + r"signal\s+" + _SIGNAL_NOUN + r"\s+(?:to\s+)?"
+                    + _SIGNAL_EXPLICIT_NAME + r"\s*:"
+                    r"(?P<malformed>\d)(?s:.*?)\s*$",
+                    _VERBATIM_POLITE
+                    + r"signal\s+" + _SIGNAL_NOUN + r"\s+(?:to\s+)?"
+                    + _SIGNAL_EXPLICIT_NAME
+                    + r"\s*:(?!\d)\s*(?P<message>(?s:.*?))\s*$",
                     # A named recipient still needs "colon + space"; "Mom:7pm" is
                     # malformed and must remain a private, unsent request.
                     _VERBATIM_POLITE

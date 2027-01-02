@@ -232,6 +232,30 @@ class SignalSkillTests(unittest.TestCase):
             self.assertEqual(assistant.respond("signal Quality: hi"), "Sent.")
         self.assertEqual(send.call_args.args[1], "hi")
 
+    def test_explicit_messages_to_unknown_scientific_names_stay_private(self):
+        os.environ[ENABLE] = "1"
+        for prefix, recipient in (
+            ("signal message to ", "John Light"),
+            ("signal message ", "Light"),
+            ("please signal text to ", "Quality"),
+            ("signal dm to ", "Signal Strength"),
+        ):
+            for suffix in (": is the door code still valid?", ": 7pm works?", ":7pm works?"):
+                with self.subTest(prefix=prefix, recipient=recipient, suffix=suffix):
+                    assistant = Assistant(memory=Memory(None), web_search="auto")
+                    text = f"{prefix}{recipient}{suffix}"
+                    with mock.patch("jarvis.signalmessenger.send") as send, \
+                            mock.patch("jarvis.skills._web_answer") as web:
+                        reply = assistant.respond(text)
+                        assistant.respond("look it up")
+                    if suffix.startswith(": "):
+                        self.assertIn(f"You have no contact called '{recipient}'.", reply)
+                    else:
+                        self.assertIn("colon and a space", reply)
+                    self.assertIn(0, assistant._context.private_turns)
+                    send.assert_not_called()
+                    web.assert_not_called()
+
     def test_emergency_services_get_an_emergency_text_instead(self):
         os.environ[ENABLE] = "1"
         cases = {
