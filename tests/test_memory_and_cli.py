@@ -98,6 +98,33 @@ class CliTests(unittest.TestCase):
         self.assertIn("jarvis> 3 + 3 = 6", output)
         self.assertTrue(output.rstrip().endswith("jarvis> Goodbye."))
 
+    def test_check_reminders_shows_what_is_due_once(self):
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / "memory.json"
+            Memory(path).set(
+                "reminders",
+                [{"kind": "reminder", "text": "eat", "due": "2020-01-01T10:00:00", "repeat": ""}],
+            )
+            argv = ["--memory", str(path), "--check-reminders"]
+            self.assertIn("Reminder: eat", run_cli(argv)[1])
+            self.assertEqual(run_cli(argv), (0, ""))
+
+    def test_listen_answers_until_told_to_exit(self):
+        heard = iter(["hey there", "computer calculate 6 * 7", "computer, exit"])
+        with mock.patch("jarvis.listen.transcribe", side_effect=lambda: next(heard)), \
+                mock.patch.dict(os.environ, {"JARVIS_WAKE_WORD": "computer"}), \
+                mock.patch("jarvis.cli.time.sleep"):
+            exit_code, output = run_cli(["--no-memory", "--listen", "--web-search", "off"])
+        self.assertEqual(exit_code, 0)
+        self.assertIn("6 * 7 = 42", output)
+        self.assertNotIn("hey there", output)
+
+    def test_listen_needs_opting_in(self):
+        with mock.patch.dict(os.environ, {"JARVIS_STT_ENABLED": ""}):
+            exit_code, output = run_cli(["--no-memory", "--listen"])
+        self.assertEqual(exit_code, 1)
+        self.assertIn("Voice input is off", output)
+
     def test_list_skills(self):
         exit_code, output = run_cli(["--list-skills"])
         self.assertEqual(exit_code, 0)

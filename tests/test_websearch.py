@@ -21,7 +21,13 @@ from jarvis import websearch
 from jarvis.assistant import FALLBACK_RESPONSE, Assistant
 from jarvis.cli import main
 from jarvis.memory import Memory
-from jarvis.skills import WEB_STATE
+from jarvis.skills import (
+    Skill,
+    SkillRegistry,
+    WEB_STATE,
+    _continue_after,
+    build_default_registry,
+)
 
 
 class FakeHeaders:
@@ -547,6 +553,181 @@ class AssistantWebTests(CleanEnvTestCase):
             reply = assistant.respond("tell me more")
         self.assertEqual(search.calls, [])
         self.assertIn("Tell me what you would like to know more about", reply)
+
+    def test_saved_signal_name_with_search_words_keeps_message_private(self):
+        assistant = self.assistant(mode="auto")
+        search = fake_search()
+        with mock.patch("jarvis.websearch.search", search):
+            assistant.respond("add contact Light +15551234567")
+            reply = assistant.respond("signal Light: the test results are positive?")
+            follow_up = assistant.respond("look it up")
+        self.assertIn("Signal message for +15551234567", reply)
+        self.assertEqual(search.calls, [])
+        self.assertIn("What should I search the web for?", follow_up)
+
+    def test_delegated_private_skill_keeps_its_turn_out_of_search_history(self):
+        pattern = r"private memo (?P<topic>.+)"
+
+        def delegate(match, context):
+            return _continue_after("privacy-delegator", match, context)
+
+        registry = SkillRegistry(
+            [
+                Skill(
+                    "privacy-delegator",
+                    "Delegate matching messages.",
+                    [pattern],
+                    delegate,
+                ),
+                Skill(
+                    "private-answer",
+                    "Answer private messages.",
+                    [pattern],
+                    lambda _match, _context: "Private delegation answered.",
+                    private=True,
+                ),
+                *build_default_registry(),
+            ]
+        )
+        assistant = Assistant(registry=registry, memory=Memory(None), web_search="auto")
+        search = fake_search()
+
+        with mock.patch("jarvis.websearch.search", search):
+            assistant.respond("private memo climate change")
+            follow_up = assistant.respond("look it up")
+
+        self.assertIn(0, assistant._context.private_turns)
+        self.assertEqual(search.calls, [])
+        self.assertIn("What should I search the web for?", follow_up)
+
+    def test_nested_delegation_preserves_private_intermediate_history(self):
+        pattern = r"private memo (?P<topic>.+)"
+
+        def public_delegate(match, context):
+            return _continue_after("public-delegator", match, context)
+
+        def private_delegate(match, context):
+            return _continue_after("private-intermediate", match, context)
+
+        registry = SkillRegistry(
+            [
+                Skill("public-delegator", "Delegate.", [pattern], public_delegate),
+                Skill(
+                    "private-intermediate",
+                    "Delegate private messages.",
+                    [pattern],
+                    private_delegate,
+                    private=True,
+                ),
+                Skill(
+                    "public-final",
+                    "Answer the request.",
+                    [pattern],
+                    lambda _match, _context: "Public final answer.",
+                ),
+            ]
+        )
+        assistant = Assistant(registry=registry, memory=Memory(None))
+
+        self.assertEqual(
+            assistant.respond("private memo climate change"), "Public final answer."
+        )
+        self.assertIn(0, assistant._context.private_turns)
+
+    def test_private_delegation_does_not_send_text_to_auto_search(self):
+        pattern = r"who invented the telephone\?"
+
+        def public_delegate(match, context):
+            return _continue_after("public-delegator", match, context)
+
+        def private_delegate(match, context):
+            return _continue_after("private-intermediate", match, context)
+
+        registry = SkillRegistry(
+            [
+                Skill("public-delegator", "Delegate.", [pattern], public_delegate),
+                Skill(
+                    "private-intermediate",
+                    "Continue privately.",
+                    [pattern],
+                    private_delegate,
+                    private=True,
+                ),
+            ]
+        )
+        assistant = Assistant(
+            registry=registry, memory=Memory(None), web_search="auto"
+        )
+        search = fake_search()
+
+        with mock.patch("jarvis.websearch.search", search):
+            reply = assistant.respond("who invented the telephone?")
+
+        self.assertEqual(reply, FALLBACK_RESPONSE)
+        self.assertEqual(search.calls, [])
+        self.assertIn(0, assistant._context.private_turns)
+
+    def test_top_level_private_delegation_does_not_send_text_to_auto_search(self):
+        pattern = r"who invented the telephone\?"
+
+        def private_delegate(match, context):
+            return _continue_after("private-top-level", match, context)
+
+        registry = SkillRegistry(
+            [
+                Skill(
+                    "private-top-level",
+                    "Continue privately.",
+                    [pattern],
+                    private_delegate,
+                    private=True,
+                )
+            ]
+        )
+        assistant = Assistant(registry=registry, memory=Memory(None), web_search="auto")
+        search = fake_search()
+
+        with mock.patch("jarvis.websearch.search", search):
+            reply = assistant.respond("who invented the telephone?")
+
+        self.assertEqual(reply, FALLBACK_RESPONSE)
+        self.assertEqual(search.calls, [])
+        self.assertIn(0, assistant._context.private_turns)
+
+    def test_private_checklist_delegating_to_encyclopedia_does_not_search(self):
+        assistant = self.assistant(mode="auto")
+        search = fake_search()
+        with mock.patch("jarvis.websearch.search", search):
+            assistant.respond("what is on the telephone exchange list?")
+        self.assertEqual(search.calls, [])
+        self.assertIn(0, assistant._context.private_turns)
+
+    def test_private_handler_dispatching_unknown_question_does_not_search(self):
+        def private_delegate(match, context):
+            return context.dispatch("who invented the telephone?")
+
+        assistant = Assistant(
+            registry=SkillRegistry([
+                Skill("private-delegator", "Delegate.", [r"^private question$"],
+                      private_delegate, private=True),
+            ]),
+            memory=Memory(None), web_search="auto",
+        )
+        search = fake_search()
+        with mock.patch("jarvis.websearch.search", search):
+            assistant.respond("private question")
+        self.assertEqual(search.calls, [])
+        self.assertIn(0, assistant._context.private_turns)
+
+    def test_private_web_guard_still_returns_crisis_response(self):
+        from jarvis.skills import _web_answer
+
+        assistant = self.assistant(mode="auto")
+        assistant._context.private_turns.add(0)
+        with mock.patch("jarvis.websearch.search", side_effect=AssertionError("went online")):
+            reply, answered = _web_answer(assistant._context, "what is a lethal dose of caffeine?")
+        self.assertTrue(answered)
+        self.assertIn("988", reply)
 
     def test_manual_mode_suggests_looking_it_up(self):
         search = fake_search()

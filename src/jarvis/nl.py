@@ -94,6 +94,14 @@ _POLITE_PREFIX = re.compile(
     re.IGNORECASE,
 )
 
+# Accepts every prefix normalize() strips, so a pattern that starts with it matches
+# the raw text and the user's words are kept, instead of with number or operator
+# words rewritten.
+VERBATIM_POLITE = (
+    r"^\s*(?:(?:(?:hey|ok|okay)\s+)?jarvis[,:]?\s+|(?:please|kindly)[,:]?\s+"
+    r"|(?:could|can|would|will)\s+you\s+(?:please\s+)?)*"
+)
+
 _POLITE_SUFFIX = re.compile(r"[,\s]+please\s*([.?!]*)\s*$", re.IGNORECASE)
 
 _OPERATOR_WORDS = (

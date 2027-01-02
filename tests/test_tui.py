@@ -138,6 +138,26 @@ class SuggestionTests(unittest.TestCase):
         self.assertNotIn("edit-note", [suggestion.skill for suggestion in found])
         self.assertNotIn("change note 2 to call dad", [suggestion.example for suggestion in found])
 
+    def test_home_assistant_actions_are_not_suggested(self):
+        found = tui.suggest(SKILLS, "turn off", limit=100)
+        self.assertNotIn("home-assistant", [suggestion.skill for suggestion in found])
+        self.assertNotIn("turn off the stairs light", [suggestion.example for suggestion in found])
+
+    def test_voice_input_is_not_suggested(self):
+        for text in ("l", "listen"):
+            with self.subTest(text=text):
+                found = tui.suggest(SKILLS, text, limit=100)
+                self.assertNotIn("listen", [suggestion.skill for suggestion in found])
+
+    def test_examples_that_overwrite_settings_are_not_suggested(self):
+        for text, name in (
+            ("add contact", "contacts"),
+            ("set my location", "home-location"),
+            ("schedule", "briefing"),
+        ):
+            with self.subTest(name=name):
+                self.assertNotIn(name, [item.skill for item in tui.suggest(SKILLS, text, limit=100)])
+
     def test_examples_starting_with_the_text_come_first(self):
         found = tui.suggest(FAKE_SKILLS, "conv")
         self.assertEqual(
@@ -809,6 +829,11 @@ class TerminalTests(unittest.TestCase):
                         f"the program ended before {text!r} appeared:\n{self.screen_text()[-800:]}"
                     )
                 self.output += chunk
+
+    def test_a_timer_goes_off_without_a_key_press(self):
+        self.wait_for("anything")
+        os.write(self.master, b"set a kettle timer for 2 seconds\r")
+        self.wait_for("Timer:")
 
     def test_asks_and_leaves_in_a_real_terminal(self):
         self.wait_for("anything")

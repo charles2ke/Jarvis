@@ -151,8 +151,11 @@ class SignalSkillTests(unittest.TestCase):
             "signal +254 712 345 678 3:15 pm at the gate": run_on,
             "send a signal message to +15551234567 2:30 is fine": run_on,
             "signal +15551234567:7pm works": run_on,
-            "text bob on signal: hi": "I do not keep a contact list, so I cannot look up 'bob'.",
-            "signal @alice: hello": "I do not keep a contact list, so I cannot look up '@alice'.",
+            "text bob on signal: hi": "You have no contact called 'bob'.",
+            "signal @alice: hello": "You have no contact called '@alice'.",
+            "signal u:a: hello": "You have no contact called 'u:a'.",
+            "signal @alice.42x: hello": "You have no contact called '@alice.42x'.",
+            "signal username alice: hello": "You have no contact called 'username alice'.",
             "send a signal message to 0712345678: hi": "international format",
             "signal 911 help": "Signal cannot reach short numbers such as 911.",
         }
@@ -161,6 +164,97 @@ class SignalSkillTests(unittest.TestCase):
                 with self.subTest(text=text):
                     self.assertIn(expected, self.assistant.respond(text))
         run.assert_not_called()
+
+    def test_malformed_named_colon_digit_requests_are_private_and_unsent(self):
+        os.environ[ENABLE] = "1"
+        self.assistant.memory.set(
+            "contacts",
+            {
+                "mom": {"name": "Mom", "address": "+15550001111"},
+                "light": {"name": "Light", "address": "+15550002222"},
+            },
+        )
+        assistant = Assistant(memory=self.assistant.memory, web_search="auto")
+        for text in (
+            "signal Mom:7pm works",
+            "signal Bob:7pm works",
+            "signal Light:7",
+            "signal message to Light:7pm works",
+        ):
+            with self.subTest(text=text):
+                skill, match = assistant._resolve_command(text)
+                if text.startswith(("signal Light", "signal message to Light")):
+                    self.assertIsNotNone(skill)
+                    self.assertEqual(skill.name, "signal-message")
+                    self.assertEqual(match.group("recipient"), "Light")
+                    self.assertEqual(match.group("malformed"), "7")
+                with mock.patch("subprocess.run") as run, \
+                        mock.patch("jarvis.skills._web_answer") as web:
+                    reply = assistant.respond(text)
+                self.assertIn("colon and a space", reply)
+                run.assert_not_called()
+                web.assert_not_called()
+
+        with mock.patch("jarvis.skills._web_answer", return_value=("searched 7:30", True)) as web:
+            reply = assistant.respond("what time is 7:30?")
+        self.assertIn("searched 7:30", reply)
+        web.assert_called_once()
+
+        factual = Assistant(memory=Memory(None), web_search="auto")
+        with mock.patch("jarvis.skills._web_answer", return_value=("searched strength", True)) as web:
+            reply = factual.respond("signal strength:7 dBm, what is a good value?")
+        self.assertIn("searched strength", reply)
+        web.assert_called_once()
+
+    def test_malformed_explicit_colon_digit_requests_are_private_and_unsent(self):
+        os.environ[ENABLE] = "1"
+        for recipient in ("@", "u:", "@alice", "u:a", "username alice", "@alice.42"):
+            for prefix in ("signal ", "signal message to ", "please signal "):
+                with self.subTest(recipient=recipient, prefix=prefix):
+                    assistant = Assistant(memory=Memory(None), web_search="auto")
+                    with mock.patch("jarvis.signalmessenger.send") as send, \
+                            mock.patch("jarvis.websearch.search") as search:
+                        reply = assistant.respond(f"{prefix}{recipient}:7pm works?")
+                        assistant.respond("look it up")
+                    self.assertIn("colon and a space", reply)
+                    self.assertIn(0, assistant._context.private_turns)
+                    send.assert_not_called()
+                    search.assert_not_called()
+
+    def test_signal_quality_question_is_not_an_unsaved_recipient(self):
+        assistant = Assistant(memory=Memory(None), web_search="auto")
+        with mock.patch("jarvis.skills._web_answer", return_value=("searched quality", True)) as web:
+            reply = assistant.respond("signal quality: what affects it?")
+        self.assertIn("searched quality", reply)
+        web.assert_called_once()
+        assistant.respond("add contact Quality +15551234567")
+        with mock.patch("jarvis.signalmessenger.send", return_value="Sent.") as send:
+            self.assertEqual(assistant.respond("signal Quality: hi"), "Sent.")
+        self.assertEqual(send.call_args.args[1], "hi")
+
+    def test_explicit_messages_to_unknown_scientific_names_stay_private(self):
+        os.environ[ENABLE] = "1"
+        for prefix, recipient in (
+            ("signal message to ", "John Light"),
+            ("signal message ", "Light"),
+            ("please signal text to ", "Quality"),
+            ("signal dm to ", "Signal Strength"),
+        ):
+            for suffix in (": is the door code still valid?", ": 7pm works?", ":7pm works?"):
+                with self.subTest(prefix=prefix, recipient=recipient, suffix=suffix):
+                    assistant = Assistant(memory=Memory(None), web_search="auto")
+                    text = f"{prefix}{recipient}{suffix}"
+                    with mock.patch("jarvis.signalmessenger.send") as send, \
+                            mock.patch("jarvis.skills._web_answer") as web:
+                        reply = assistant.respond(text)
+                        assistant.respond("look it up")
+                    if suffix.startswith(": "):
+                        self.assertIn(f"You have no contact called '{recipient}'.", reply)
+                    else:
+                        self.assertIn("colon and a space", reply)
+                    self.assertIn(0, assistant._context.private_turns)
+                    send.assert_not_called()
+                    web.assert_not_called()
 
     def test_emergency_services_get_an_emergency_text_instead(self):
         os.environ[ENABLE] = "1"
@@ -195,6 +289,91 @@ class SignalSkillTests(unittest.TestCase):
             reply.startswith("I could not send the Signal message: I could not find 'signal-cli'."),
             reply,
         )
+
+    def test_explicit_username_precedes_a_saved_name_with_the_same_text(self):
+        self.assistant.memory.set(
+            "contacts",
+            {"u": {"name": "U", "address": "+15550001111"},
+             "u:alice.42": {"name": "U", "address": "+15550002222"}},
+        )
+        os.environ[ENABLE] = "1"
+        text = "signal u:alice.42: private message"
+        skill, match = self.assistant._resolve_command(text)
+        self.assertEqual(match.group("recipient"), "u:alice.42")
+        self.assertEqual(match.group("message"), "private message")
+
+        runner = mock.Mock(return_value=completed(stdout=json.dumps(results("SUCCESS")).encode()))
+        with mock.patch("subprocess.run", runner):
+            reply = self.assistant.respond(text)
+        self.assertEqual(reply, "Sent your Signal message to alice.42.")
+        self.assertIn("u:alice.42", runner.call_args.args[0])
+        self.assertNotIn("+15550001111", runner.call_args.args[0])
+        self.assertEqual(runner.call_args.kwargs["input"], b"private message")
+
+    def test_invalid_explicit_username_never_resolves_to_a_saved_contact_or_web_search(self):
+        self.assistant.memory.set(
+            "contacts",
+            {
+                "u": {"name": "U", "address": "+15550001111"},
+                "@alice": {"name": "Alice", "address": "+15550002222"},
+                "u:alice.4": {"name": "Alice", "address": "+15550003333"},
+            },
+        )
+        os.environ[ENABLE] = "1"
+        for text in (
+            "signal u:a: private message",
+            "signal @alice: private message",
+            "signal u:alice.4: secret",
+        ):
+            with self.subTest(text=text):
+                skill, match = self.assistant._resolve_command(text)
+                self.assertEqual(skill.name, "signal-message")
+
+        assistant = Assistant(memory=Memory(None), web_search="auto")
+        assistant.memory.set(
+            "contacts",
+            {
+                "u": {"name": "U", "address": "+15550001111"},
+                "u:alice.4": {"name": "Alice", "address": "+15550003333"},
+                "username": {"name": "Username", "address": "+15550004444"},
+            },
+        )
+        os.environ[ENABLE] = "1"
+        cases = (
+            ("signal u:alice.4: secret", "u:alice.4"),
+            ("signal @alice.4: secret", "@alice.4"),
+            ("signal username alice.4: secret", "username alice.4"),
+            ("signal u:: secret", "u:"),
+            ("signal @: secret", "@"),
+            ("signal username : secret", "username"),
+        )
+        for text, recipient in cases:
+            with self.subTest(text=text):
+                with (
+                    mock.patch("subprocess.run") as run,
+                    mock.patch("jarvis.skills._web_answer", return_value=("(searched)", True)) as web,
+                ):
+                    reply = assistant.respond(text)
+                self.assertIn(f"You have no contact called '{recipient}'.", reply)
+                run.assert_not_called()
+                web.assert_not_called()
+
+    def test_saved_name_fallback_still_precedes_ambiguous_signal_match(self):
+        self.assistant.memory.set(
+            "contacts",
+            {
+                "mom": {"name": "Mom", "address": "+15550001111"},
+                "message to mom": {"name": "Message to Mom", "address": "+15550002222"},
+            },
+        )
+        text = "signal message to Mom: hello"
+        skill, match = self.assistant._resolve_command(text)
+        self.assertEqual(skill.name, "signal-message")
+        self.assertEqual(match.group("recipient"), "message to Mom")
+        self.assertEqual(match.group("message"), "hello")
+        reply = self.assistant.respond(text)
+        self.assertIn("Signal message for +15550002222:", reply)
+        self.assertIn("hello", reply)
 
     def test_never_sends_a_message_that_only_matched_after_normalizing(self):
         registry = self.assistant.registry
@@ -243,7 +422,7 @@ class RecipientTests(unittest.TestCase):
             "+12 34": "+12 34 is not a full international phone number.",
             "+0123456789": "is not a full international phone number.",
             "the police in Kenya": "Signal cannot reach emergency services. On a mobile phone 112",
-            "Mom": "I do not keep a contact list, so I cannot look up 'Mom'.",
+            "Mom": "You have no contact called 'Mom'.",
         }
         for text, expected in cases.items():
             with self.subTest(text=text):

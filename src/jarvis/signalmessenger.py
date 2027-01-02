@@ -58,6 +58,7 @@ _SELF = re.compile(
 _USERNAME = re.compile(
     r"^(?:u:|@|username\s+)?(?P<name>[a-z_][a-z0-9_]{2,31}\.\d{2,9})$", re.IGNORECASE
 )
+_EXPLICIT_USERNAME = re.compile(r"^(?:u:|@|username\s+)", re.IGNORECASE)
 # Digits with the spaces, brackets, dots and dashes people write between them.
 _SEPARATORS = r"\s().\-\u2010-\u2015\u2212"
 _PHONE = re.compile(rf"^\+?[\d{_SEPARATORS}]*\d[\d{_SEPARATORS}]*$")
@@ -171,6 +172,12 @@ class Recipient:
         return {"recipient": [self.address()]}
 
 
+def is_explicit_username(text: str) -> bool:
+    """Whether text is written as an explicit Signal username recipient."""
+
+    return bool(_EXPLICIT_USERNAME.match(re.sub(r"\s+", " ", text or "").lstrip()))
+
+
 def parse_recipient(text: str) -> Recipient:
     """Return the :class:`Recipient` named by ``text``.
 
@@ -215,9 +222,10 @@ def parse_recipient(text: str) -> Recipient:
             "police in <your country>' and I will find the number to dial."
         )
     raise SignalError(
-        f"I do not keep a contact list, so I cannot look up '{clean_text(raw)[:60]}'. "
+        f"You have no contact called '{clean_text(raw)[:60]}'. "
         "Give their Signal phone number with its country code (such as "
-        "+254712345678) or their Signal username (such as u:alice.42)."
+        "+254712345678) or their Signal username (such as u:alice.42), or save them "
+        "first with 'add contact Mom +254712345678'."
     )
 
 

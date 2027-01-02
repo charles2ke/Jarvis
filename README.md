@@ -11,14 +11,15 @@ Jarvis matches what you type against a registry of skills and answers with the
 first one that fits. Jarvis itself is plain Python, so most offline requests are
 answered in milliseconds and you can read exactly how the answer was produced.
 Skills that reach the network or call out to an external tool (speech, CUA,
-Signal messages, opening phone and email links, and the connected projects,
-which run on Node.js)
+Signal messages, opening phone and email links, Home Assistant, voice input,
+desktop notifications, and the connected projects, which run on Node.js)
 take as long as that service or subprocess does.
 
 - **Offline first** — every skill works without a network connection, except
   the ones that say otherwise (`web-search`, `add-knowledge-website`, `answer`,
-  the live `weather`, `hazard-alerts` and `space-weather` feeds and, once you
-  enable sending, `signal-message`).
+  the live `weather`, `weather-forecast`, `hazard-alerts` and `space-weather`
+  feeds, the weather in a `briefing` and, once you enable them, `signal-message`
+  and `home-assistant`).
 - **Looks up what it does not know** — a factual question that no skill can
   answer is searched on the web (Wikipedia by default) and summarised with
   numbered sources; `--web-search off` keeps Jarvis fully offline
@@ -35,6 +36,7 @@ take as long as that service or subprocess does.
 - [Production readiness scope](#production-readiness-scope)
 - [Built-in skills](#built-in-skills)
 - [Time, dates and world clocks](#time-dates-and-world-clocks)
+- [Everyday assistant](#everyday-assistant)
 - [Everyday maths and percentages](#everyday-maths-and-percentages)
 - [Small talk, names and notes](#small-talk-names-and-notes)
 - [Companion: your name, avatar and dinner parties](#companion-your-name-avatar-and-dinner-parties)
@@ -159,6 +161,11 @@ Useful flags:
 - `--voice NAME` / `--rate WPM` — the text to speech voice and speaking rate
   for this run (see [Choosing the voice](#choosing-the-voice)).
 - `--list-skills` — print every skill with an example and exit.
+- `--listen` — talk instead of typing (opt-in; see [Voice input](#voice-input)).
+- `--check-reminders` — show the reminders and briefing due now, then exit (see
+  [Timers, alarms and reminders](#timers-alarms-and-reminders)).
+- `--install-skill PATH` / `--remove-skill NAME` — add or remove a skill someone
+  else wrote (see [Installing a skill from a file](#installing-a-skill-from-a-file)).
 - `--web-search auto|manual|off` — when to search the web (default `auto`, or
   `JARVIS_WEB_SEARCH`); see [Searching the web](#searching-the-web).
 - `--version` — print the version and exit.
@@ -171,7 +178,10 @@ your paper-trading portfolio (`paper_portfolio`) and the text to speech voice
 you chose (`voice`), and the companion settings (`assistant_name`,
 `avatar`, `avatar_preset`, `personality`, `proactivity`, `grocery_list`,
 `meal_log` and `dietary_restrictions`; see
-[Companion](#companion-your-name-avatar-and-dinner-parties)) —
+[Companion](#companion-your-name-avatar-and-dinner-parties)), and the
+[everyday](#everyday-assistant) things you asked for (`reminders`,
+`checklists`, `grocery_ticked`, `home_location`, `contacts`, `calendar_file`
+and `briefing`) —
 plus one internal counter, `support_tip_index`, which `emotional-support` uses
 to rotate through its coping suggestions. Deleting the file clears what is
 stored, but a later normal run writes it again; run with `--no-memory` to keep
@@ -183,11 +193,14 @@ then swapped into place, so an interrupted save never leaves a half-written
 The network is used only to search the web for a factual question no skill can
 answer, or when you ask it to ([Searching the web](#searching-the-web)); by
 `add-knowledge-website`, when it fetches a page you asked for; by `answer`,
-when you send a question to a cloud session; by `weather`, `hazard-alerts`
-and `space-weather`, when you ask for live weather or alerts
-([Weather and hazard alerts](#weather-and-hazard-alerts)); and by
+when you send a question to a cloud session; by `weather`, `weather-forecast`,
+`hazard-alerts` and `space-weather`, when you ask for live weather or alerts
+([Weather and hazard alerts](#weather-and-hazard-alerts)); by a `briefing` you
+ask for or schedule, for the weather at a location you saved; by
+`home-assistant`, once you enable it, to reach your own Home Assistant; and by
 `signal-message`, once you enable sending, when signal-cli delivers your
-message through Signal's servers. Everything else is answered from data
+message through Signal's servers. A speech-to-text or notification program you
+configure does whatever that program does. Everything else is answered from data
 shipped with the package. The results of the last web search are kept in
 RAM for the session only; the pages, and the answer with the question it
 answered, are written to memory only when you say `learn that`.
@@ -348,6 +361,24 @@ searched automatically too; see [Searching the web](#searching-the-web).
 | list-knowledge-sources | `list my knowledge sources` |
 | clear-knowledge-sources | `clear my knowledge sources` |
 
+### Everyday assistant
+
+| Skill | Example |
+| --- | --- |
+| reminders | `remind me to call Mum in 20 minutes` |
+| checklists | `put milk on the shopping list` |
+| calendar | `what's on today?` |
+| briefing | `brief me` |
+| contacts | `add contact Mom +254712345678` |
+| home-location | `set my location to Nairobi` |
+| weather-forecast | `weather in Paris tomorrow` |
+| translate-phrase | `how do you say thank you in French?` |
+| home-assistant | `turn off the stairs light` |
+| listen | `listen` |
+| why | `why did you answer that?` |
+| correct-route | `no, I meant encyclopedia` |
+| never-mind | `never mind` |
+
 ### Everyday and system
 
 | Skill | Example |
@@ -415,6 +446,145 @@ to die of cancer` still reaches `crisis-support`. A few skills — `cancer-info`
 message against their data, and when it is not really for them (`Tropic of
 Cancer`, `I just finished my workout`, `20% tax on 500`) they hand it on to the
 skills registered after them.
+
+The [everyday assistant](#everyday-assistant) skills come after the crisis,
+Signal and emergency skills, so `signal +15551234567: remind me at 5` is still a
+Signal message and a reminder that mentions self-harm gets the crisis help
+lines instead of being filed.
+
+`why` names the skill that gave the last answer, the words it matched and the
+other skills that would have matched. `no, I meant ...` tries again, with
+either a skill's name (`no, I meant encyclopedia`) or new words (`no, I meant
+calculate 2 + 2`). A message that reached `crisis-support` or `signal-message`
+is never re-routed to another skill.
+
+## Everyday assistant
+
+Everything here is kept in the same memory file as your notes, or only in RAM
+with `--no-memory`, and nothing is stored until you ask.
+
+### Timers, alarms and reminders
+
+```bash
+jarvis "remind me to call Mum in 20 minutes"
+jarvis "remind me to take the bins out every monday at 7pm"
+```
+
+In a session, also try `set a pasta timer for 9 minutes`, `set an alarm for
+7am`, `show my reminders`, `how long is left on my timer?`, `cancel the pasta
+timer` and `snooze for 5 minutes`.
+For a bare timer amount such as `set a timer for 13`, Jarvis asks whether
+you mean seconds, minutes or hours before saving it.
+Reminder descriptions parsed together with a time are limited to 200 characters.
+After a notice fires, `stop the timer`, `dismiss the alarm` or `turn off the
+reminder` acknowledges the latest notice of that kind without cancelling future
+entries. Setting a new entry of the same kind clears that dismissal target.
+Use `cancel` to remove a scheduled entry.
+Timer durations and relative reminders measure elapsed time across daylight-saving
+changes. Alarms and repeating reminders set to a clock time stay on local wall
+time.
+An unqualified `12 tonight` means midnight at the end of today; `12pm` means
+noon. For more than one scheduled time, create a separate reminder for each.
+
+They go off while an interactive session is open. Jarvis is not a background
+service: with no session open, anything missed is shown when the next one
+starts. To be told without a session, have your own scheduler run
+`jarvis --check-reminders` every minute with notifications on. Do not do that
+while a session is open on the same memory file: each could overwrite what
+the other saved.
+
+Desktop notifications are off by default. Set `JARVIS_NOTIFICATIONS_ENABLED=1`
+to use `notify-send` (Linux) or `osascript` (macOS), or name your own program in
+`JARVIS_NOTIFY_COMMAND`; it is given the title and the text as its last two
+arguments, never through a shell. On Windows, put double quotes around a
+program path or argument containing spaces.
+
+In an open session, spoken replies and notices share one queue, so they do not
+talk over each other; slow speech does not hold up the screen. Voice settings
+are captured when each item is queued. A slow notification program or briefing
+does not hold up reminders on the screen. When you leave an interactive session,
+Jarvis finishes a briefing it is preparing, but waits at most 10 seconds for desktop
+and spoken copies and says how many it left unfinished. In listen mode, Jarvis waits
+for queued speech before listening again. One-shot `listen` also waits for already
+queued speech. Recording and Jarvis speech within the same process do not overlap;
+a notice can still appear on screen while its spoken copy waits for recording to
+finish. Piped sessions wait for all queued speech
+before exiting and apply backpressure if the 200-item queue fills. `--check-reminders`
+waits for every notification before it exits.
+
+### Questions back
+
+When something is missing, Jarvis asks for it: `set an alarm` gets `For when?`,
+and `in five minutes` answers it. `never mind` or `no` cancels, a question lapses
+after five minutes, and any other request is simply answered, with a note that the
+question was dropped.
+
+### Lists
+
+`put milk on the shopping list`, `tick off milk`, `show my shopping list`,
+`add call the bank to my to-do list`, `add tent to my camping list`, `show my
+lists`, `clear the ticked items`, `delete my camping list`. The shopping list
+and the companion's grocery list are the same list.
+
+### Calendar
+
+Jarvis reads one local `.ics` file and never changes it. Say `use the calendar
+~/my.ics` or set `JARVIS_CALENDAR`, then ask `what's on today?`, `what's on my
+calendar tomorrow?`, `what is my next meeting?` or `am I free on friday?`.
+Common repeats (daily, weekly, monthly and yearly), exceptions and time zones
+are understood; unsupported repeat rules, period-valued RDATEs and unfinished
+events are reported as incomplete rather than treated as complete calendar
+data. There is no CalDAV or online calendar.
+
+### Location, contacts and phrases
+
+- `set my location to Nairobi` lets `weather near me` and `hazard alerts near
+  me` work; `forget my location` deletes it. The place is sent to the weather
+  service only when you ask about it or have scheduled a briefing.
+- `add contact Mom +254712345678` lets `signal mom: on my way` work; `show my
+  contacts` and `forget contact Mom` manage them.
+- `how do you say thank you in French?` uses a small built-in phrase book for
+  Spanish, French, German, Italian, Portuguese and Swahili. It knows common
+  phrases, not free text, and says so rather than guess. It has not been
+  checked by native speakers.
+
+### Briefings
+
+`brief me` gives the day's calendar, reminders, to-dos and, with a saved
+location and web access, weather and hazards. Nothing comes unprompted unless
+you ask: `schedule a briefing every day at 7:30`, optionally `only if something
+needs attention`; `cancel my briefing` stops it. It appears the way reminders
+do, and is skipped when more than three hours late.
+
+### Home Assistant
+
+Off by default. To pass commands such as `turn off the stairs light` to your own
+[Home Assistant](https://www.home-assistant.io/), set:
+
+| Variable | Value |
+| --- | --- |
+| `JARVIS_HOME_ASSISTANT_ENABLED` | `1` |
+| `JARVIS_HOME_ASSISTANT_URL` | Its address, such as `http://homeassistant.local:8123` |
+| `JARVIS_HOME_ASSISTANT_TOKEN` | A long-lived access token from your profile page |
+
+Your words go to its conversation API. Plain `http` is accepted only for an
+address on your own network, so the token is not sent openly over the internet.
+HTTP accepts IPv4 private, loopback and link-local addresses, and IPv6 unique-local,
+loopback and link-local addresses (including mapped IPv4 addresses in those
+ranges). For HTTP hostnames, every resolved address must be local; Jarvis connects
+to a validated address rather than resolving the hostname again.
+
+### Voice input
+
+Off by default. Jarvis has no speech recognition of its own: set
+`JARVIS_STT_ENABLED=1` and `JARVIS_STT_COMMAND` to a program of yours that
+records one utterance and prints the text, for example a small script around
+whisper.cpp or Vosk. Then say `listen` in a session, or run `jarvis --listen` to
+talk throughout. On Windows, double-quote a program path or argument containing
+spaces. With `JARVIS_WAKE_WORD="hey jarvis"`, `--listen` ignores
+anything that does not contain those words. The wake word is looked for in the
+transcript, so your program hears everything said while it runs. A configured
+wake word must contain at least one letter, digit or underscore.
 
 ## Time, dates and world clocks
 
@@ -923,7 +1093,7 @@ read, Jarvis falls back to the search snippet.
   Check the sources.
 - Wikipedia is an encyclopedia, not a live feed. Questions about news, weather,
   prices or scores get a note suggesting Brave Search or SearXNG instead;
-  today's weather and recent alerts for a place have their own skills
+  the weather and recent alerts for a place have their own skills
   ([Weather and hazard alerts](#weather-and-hazard-alerts)).
 - The search request gives up after 10 seconds without data. Result pages give
   up after 8 seconds without data, and Jarvis stops waiting for them 15 seconds
@@ -934,12 +1104,14 @@ read, Jarvis falls back to the search snippet.
 
 ## Weather and hazard alerts
 
-Three skills run [5-Mins](https://charles2ke.github.io/5-Mins/)'s own code,
+Four skills run [5-Mins](https://charles2ke.github.io/5-Mins/)'s own code,
 which reads free public feeds that need no API key:
 
 ```bash
 jarvis "weather in Paris"
 jarvis "what's the weather like in Tokyo"
+jarvis "weather in Paris tomorrow"
+jarvis "5-day forecast for Nairobi"
 jarvis "is it raining in Seattle"
 jarvis "weather alerts for Miami"
 jarvis "any earthquakes near Lima"
@@ -950,6 +1122,7 @@ jarvis "space weather"
 | Skill | What it shows |
 | --- | --- |
 | `weather` | The current conditions and today's range at a place. |
+| `weather-forecast` | The outlook, high, low and chance of rain for each day asked about, up to 16 days ahead. |
 | `hazard-alerts` | The recent alerts 5-Mins finds near a place, most severe first; worldwide alerts are only counted. |
 | `space-weather` | The worldwide alerts, such as space weather, that 5-Mins finds. |
 
@@ -959,8 +1132,8 @@ city, add its region or country (`Paris, Texas`), or give coordinates
 (`48.85, 2.35`). Only the place name, never the rest of your message, is sent
 to the place lookup — a region or country is matched on your computer — and the
 feeds receive its coordinates. Jarvis does not know where you are, so
-`weather near me` asks you to name a place. Weather covers now and today only;
-Jarvis does not forecast later days. A feed that fails is listed rather than
+`weather near me` works only once you have saved a place
+(`set my location to Nairobi`). A feed that fails is listed rather than
 hiding the others' alerts. Every reply lists the hosts it asked and when, and
 says that Jarvis is not an official warning system — follow your local
 authorities.
@@ -1240,9 +1413,10 @@ jarvis "note to self on signal: buy milk"
 ```
 
 Write phone numbers with `+` and the country code, usernames as `u:alice.42`
-or `@alice.42`, and `me` or `note to self` for your Note to Self. Jarvis keeps
-no contact list, so it cannot look up names such as `mom`, and it does not send
-to groups. Put a colon, `saying`, `that` or quotes between the recipient and
+or `@alice.42`, and `me` or `note to self` for your Note to Self. A name
+such as `mom` works once you have saved it (`add contact Mom +254712345678`);
+Jarvis does not read your phone's or Signal's contacts, and it does not send to
+groups. Put a colon, `saying`, `that` or quotes between the recipient and
 the message: everything after it is sent exactly as you typed it, across
 several lines if you like. A colon directly followed by a digit, as in `10:30`,
 never ends the recipient, so when the message starts with a number put a space
@@ -1348,12 +1522,17 @@ src/jarvis/
   skills.py       every built-in skill and the registry that routes to them
   memory.py       JSON backed memory, or RAM only when no path is given
   nl.py           natural language normalisation and number words
+  everyday.py     registers the everyday assistant skills
+  dialogue.py     the question waiting for an answer, and which skill answered last
+  plugins.py      installs and loads skills from files
   <topic>.py      the data and logic behind a family of skills
-                  (alerts, atlas, bible, braille, calculator, cancer, clock,
-                  cloud, cua, dates, emergency, encyclopedia, finance,
-                  investing, knowledge, maritime, papertrade, percentages,
-                  poetry, science, signalmessenger, signlanguage, sketch,
-                  speech, tax, traffic, units, websearch, workout)
+                  (agenda, alerts, atlas, bible, braille, briefing,
+                  calculator, cancer, checklists, clock, cloud, contacts, cua,
+                  dates, emergency, encyclopedia, finance, homeassistant,
+                  investing, knowledge, listen, maritime, notifications,
+                  papertrade, percentages, places, poetry, reminders, science,
+                  signalmessenger, signlanguage, sketch, speech, tax, ticker,
+                  traffic, translate, units, websearch, when, workout)
   projects.py     finds the connected projects and runs them with Node.js
   bridges/        one small Node.js adapter per connected project
 projects/         the connected projects, as git submodules
@@ -1386,6 +1565,43 @@ print(assistant.respond("flip a coin"))
 ```
 
 The first skill whose pattern matches wins, so register more specific skills first.
+
+A skill can ask one question back: call `context.ask(question, skill_name)` and
+give the skill a `follow_up(text, data, context)` that returns the reply, or
+`None` when the text is not an answer.
+
+### Installing a skill from a file
+
+A skill can also be shared as one `.py` file, or a folder with an
+`__init__.py`, without editing Jarvis:
+
+```python
+# coin.py
+from jarvis import Skill
+
+SKILLS = [
+    Skill(
+        name="coin-flip",
+        description="Flip a coin.",
+        patterns=[r"\bflip a coin\b"],
+        handler=lambda match, context: "Heads.",
+        examples=["flip a coin"],
+    )
+]
+TESTS = [("flip a coin", "Heads")]  # (message, text expected in the reply)
+```
+
+```bash
+jarvis --install-skill coin.py
+jarvis --list-skills
+jarvis --remove-skill coin
+```
+
+It is copied to `~/.jarvis/skills/` (or `JARVIS_SKILLS_DIR`) after its examples
+and tests pass; an example that a built-in skill already answers is refused.
+Installed skills come after every built-in one, so they cannot take over
+`crisis-support`. **They are ordinary Python code that runs with your rights,
+also while being checked: only install code you trust.**
 
 ## Development
 

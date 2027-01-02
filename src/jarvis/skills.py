@@ -7,14 +7,28 @@ import re
 from dataclasses import dataclass, field
 from datetime import datetime
 from functools import partial, wraps
-from typing import Callable, Iterable, List, Match, Optional, Pattern, Sequence, Tuple
+from typing import (
+    Any,
+    Callable,
+    Dict,
+    Iterable,
+    List,
+    Match,
+    Optional,
+    Pattern,
+    Sequence,
+    Set,
+    Tuple,
+)
 
 from jarvis import (
     alerts,
     bible,
     cancer,
     clock,
+    contacts,
     dates,
+    dialogue,
     emergency,
     encyclopedia,
     finance,
@@ -22,6 +36,7 @@ from jarvis import (
     knowledge,
     papertrade,
     percentages,
+    places,
     projects,
     signalmessenger,
     signlanguage,
@@ -66,7 +81,7 @@ from jarvis.cloud import CloudSessionError, ask_cloud
 from jarvis.cua import CuaError, actions_chart as cua_actions_chart, execute as cua_execute
 from jarvis import companion, maritime
 from jarvis.memory import Memory
-from jarvis.nl import normalize, number_to_words, words_to_number
+from jarvis.nl import VERBATIM_POLITE, normalize, number_to_words, words_to_number
 from jarvis import poetry
 from jarvis.science import solve_problem
 from jarvis.speech import (
@@ -104,9 +119,29 @@ class SkillContext:
     notify: Optional[Callable[[str], None]] = None
     #: The current message as typed, before ``nl.normalize`` rewrote it.
     text: str = ""
+    #: Answers another message, optionally with a named skill (set by the assistant).
+    dispatch: Optional[Callable[..., str]] = None
+    #: The skill that produced the reply, when one handed the message on.
+    answered_by: Optional[str] = None
+    #: Positions in ``history`` that must never be used as a web search.
+    #: Marked as soon as a private skill is reached, including by delegation.
+    private_turns: Set[int] = field(default_factory=set)
+
+    def ask(self, question: str, skill: str, **data: Any) -> str:
+        """Ask one clarifying question; the answer goes to ``skill``'s ``follow_up``."""
+
+        return dialogue.ask(self.memory, self.now(), skill, question, data)
+
+    def is_request(self, text: str) -> bool:
+        """Whether some skill would answer ``text`` as a message of its own."""
+
+        return any(self.registry.resolve(form) for form in {text, normalize(text)} if form)
 
 
 SkillHandler = Callable[[Match[str], SkillContext], str]
+#: Takes the answer to a question, what the skill saved when it asked, and the
+#: context. ``None`` means the message is not an answer.
+FollowUp = Callable[[str, Dict[str, Any], SkillContext], Optional[str]]
 
 
 @dataclass
@@ -118,6 +153,9 @@ class Skill:
     patterns: Sequence[str]
     handler: SkillHandler
     examples: Sequence[str] = field(default_factory=tuple)
+    follow_up: Optional[FollowUp] = None
+    #: Personal messages, which "look it up" must never send to a search.
+    private: bool = False
 
     def __post_init__(self) -> None:
         self._compiled: List[Pattern[str]] = [
@@ -145,6 +183,9 @@ class SkillRegistry:
             raise ValueError(f"A skill named '{skill.name}' is already registered.")
         self._skills.append(skill)
         return skill
+
+    def get(self, name: str) -> Optional[Skill]:
+        return next((skill for skill in self._skills if skill.name == name), None)
 
     def resolve(self, text: str) -> Optional[tuple[Skill, Match[str]]]:
         for skill in self._skills:
@@ -713,7 +754,10 @@ def _learned_answer(context: SkillContext, question: str) -> Optional[str]:
 def _previous_topic(context: SkillContext) -> Optional[str]:
     """The latest recent message worth searching for, skipping web commands."""
 
-    for message, _ in reversed(context.history[-3:]):
+    recent = list(enumerate(context.history))[-3:]
+    for index, (message, _) in reversed(recent):
+        if index in context.private_turns:
+            continue
         resolved = context.registry.resolve(message)
         normalized = normalize(message)
         normalized_resolved = (
@@ -744,6 +788,8 @@ def _web_answer(
     query = (terms or websearch.search_terms(question) or question).strip()
     if _never_search(context, question, query):
         return CRISIS_RESPONSE, True
+    if len(context.history) in context.private_turns:
+        return FALLBACK_RESPONSE, False
     try:
         provider = websearch.PROVIDER_NAMES[websearch.choose_provider()]
         if context.notify is not None:
@@ -802,11 +848,13 @@ def answer_unknown(text: str, context: SkillContext) -> Optional[str]:
     from_sources = _known_answer(context, text)
     if from_sources is not None:
         return from_sources
+    if _never_search(context, text):
+        return CRISIS_RESPONSE
+    if len(context.history) in context.private_turns:
+        return None
     mode = _web_mode(context)
     if mode == "off":
         return None
-    if _never_search(context, text):
-        return CRISIS_RESPONSE
     if mode == "manual":
         return f"I do not know that offline. {_LOOK_IT_UP}"
     reply, answered = _web_answer(context, text)
@@ -841,10 +889,18 @@ def _continue_after(
     rewritten = first(normalized) if normalized and normalized != text else None
     if rewritten is not None and (direct is None or rewritten[0] < direct[0]):
         direct = rewritten
+    if direct is not None or default is None:
+        context.answered_by = direct[1].name if direct is not None else ""
     if direct is not None:
+        if direct[1].private:
+            context.private_turns.add(len(context.history))
         return direct[1].handler(direct[2], context)
     if default is not None:
         return default
+    if len(context.history) in context.private_turns:
+        if _never_search(context, text):
+            context.answered_by = "crisis-support"
+            return CRISIS_RESPONSE
     return answer_unknown(text, context) or FALLBACK_RESPONSE
 
 
@@ -3049,7 +3105,7 @@ def _live_feed(context: SkillContext, text: str, note: str, fetch: Callable[[], 
 
 @_uses_project("5-Mins")
 def _weather(match: Match[str], context: SkillContext) -> str:
-    place = _feed_place(match)
+    place = places.resolve(context.memory, _feed_place(match))
     if not place:
         return alerts.usage()
     return _live_feed(
@@ -3061,8 +3117,30 @@ def _weather(match: Match[str], context: SkillContext) -> str:
 
 
 @_uses_project("5-Mins")
+def _weather_forecast(match: Match[str], context: SkillContext) -> str:
+    groups = match.groupdict()
+    today = context.now().date()
+    try:
+        span = places.forecast_days(groups.get("when"), groups.get("days"), today)
+    except dates.DateError as exc:
+        return str(exc)
+    if span is None:
+        return _continue_after("weather-forecast", match, context, default=alerts.usage())
+    place = places.resolve(context.memory, _feed_place(match))
+    if not place:
+        return "For which place? Say 'weather in Paris tomorrow', or save yours with " \
+            "'set my location to Paris'."
+    return _live_feed(
+        context,
+        match.string,
+        f"checking the forecast for '{place}' with 5-Mins",
+        partial(alerts.forecast, place, *span, now=context.now()),
+    )
+
+
+@_uses_project("5-Mins")
 def _hazard_alerts(match: Match[str], context: SkillContext) -> str:
-    place = _feed_place(match)
+    place = places.resolve(context.memory, _feed_place(match))
     if not place:
         return alerts.usage()
     return _live_feed(
@@ -3080,12 +3158,7 @@ def _space_weather(match: Match[str], context: SkillContext) -> str:
     )
 
 
-# Accepts every prefix nl.normalize strips, so the raw text always matches and
-# the message is sent verbatim instead of with number or operator words rewritten.
-_VERBATIM_POLITE = (
-    r"^\s*(?:(?:(?:hey|ok|okay)\s+)?jarvis[,:]?\s+|(?:please|kindly)[,:]?\s+"
-    r"|(?:could|can|would|will)\s+you\s+(?:please\s+)?)*"
-)
+_VERBATIM_POLITE = VERBATIM_POLITE
 _SIGNAL_VIA = (
     r"(?:on|via|over|through|using|with)\s+(?:the\s+)?signal(?:\s+(?:app|messenger))?"
 )
@@ -3108,6 +3181,38 @@ _SIGNAL_ADDRESS = (
     rf"(?P<recipient>{_SIGNAL_DIGITS}|(?:u:|@|username\s+)[a-z_][a-z0-9_]*\.\d+"
     r"|me|myself|self|(?:my\s+)?note[\s-]+to[\s-]+(?:self|myself))"
 )
+# "signal mom: on my way": a name needs the colon, so a question about signals does not fit.
+_SIGNAL_NAME = (
+    r"(?P<recipient>(?!u\s*:|@|username\s+)"
+    r"(?![^:\n]*\b(?:to|ratio|detection|theorem|generator|integrity"
+    r"|process(?:ing|ors?)|strength|theory|analysis|handling|handlers?|jamming"
+    r"|boosters?|flares?|flow|paths?|pathways?|transduction|intelligence|noise|levels?|loss"
+    r"|lights?|flags?|words?|quality|app|messenger)\b)[^\W\d_][\w'\u2019.-]*(?:\s+[\w'\u2019.-]+){0,3})"
+)
+_SIGNAL_EXPLICIT_NAME = (
+    r"(?P<recipient>(?!u\s*:|@|username\s+)"
+    r"[^\W\d_][\w'\u2019.-]*(?:\s+[\w'\u2019.-]+){0,3})"
+)
+_SIGNAL_SAVED = tuple(
+    pattern
+    for prefix in ("", r"(?:" + _SIGNAL_NOUN + r"\s+)?(?:to\s+)?")
+    for pattern in (
+        re.compile(
+            _VERBATIM_POLITE + r"signal\s+" + prefix
+            + r"(?!u\s*:|@|username\s+)"
+            + r"(?P<recipient>[^\W\d_][\w'\u2019. -]{0,39}?)\s*:(?!\d)\s*"
+            r"(?P<message>(?s:.*?))\s*$",
+            re.IGNORECASE,
+        ),
+        re.compile(
+            _VERBATIM_POLITE + r"signal\s+" + prefix
+            + r"(?!u\s*:|@|username\s+)"
+            + r"(?P<recipient>[^\W\d_][\w'\u2019. -]{0,39}?)\s*:"
+            r"(?P<malformed>\d)(?s:.*?)\s*$",
+            re.IGNORECASE,
+        ),
+    )
+)
 _SIGNAL_LEAD = re.compile(rf"(?:{_SIGNAL_DIGITS}|(?:u:|@)[^\s:]+)", re.IGNORECASE)
 
 
@@ -3120,6 +3225,12 @@ def _signal_message(
     opener: Optional[Callable[..., object]] = None,
 ) -> str:
     groups = match.groupdict()
+    if groups.get("malformed") is not None:
+        return (
+            "I could not tell exactly where the recipient ends and the message starts. "
+            "Put a colon and a space after the recipient, for example "
+            "'signal Mom: your message'."
+        )
     who = (groups.get("recipient") or "").strip()
     who = re.sub(r"[,\s]+please$", "", who, flags=re.IGNORECASE)
     raw_message = groups.get("message") or ""
@@ -3129,7 +3240,13 @@ def _signal_message(
         else signalmessenger.clean_message(raw_message)
     )
     try:
-        recipient = signalmessenger.parse_recipient(who)
+        saved = (
+            contacts.find(context.memory, who)
+            if context is not None
+            and not signalmessenger.is_explicit_username(groups.get("recipient") or "")
+            else None
+        )
+        recipient = saved or signalmessenger.parse_recipient(who)
     except signalmessenger.EmergencyServiceError as exc:
         return _signal_emergency_text(who, message, context) or str(exc)
     except signalmessenger.SignalError as exc:
@@ -3391,6 +3508,8 @@ _NOTE_NEW_TEXT = r"\s+(?:to\s+say|so\s+it\s+says|to\s+read|to|with|into)[:,]?\s+
 def build_default_registry(memory: Optional[Memory] = None) -> SkillRegistry:
     """Return a registry populated with the built-in Jarvis skills."""
 
+    from jarvis.everyday import everyday_skills  # Imported here: it imports this module.
+
     del memory  # Reserved for skills that need memory at construction time.
     next_story = _rotator(STORIES)
     next_joke = _rotator(JOKES)
@@ -3438,6 +3557,33 @@ def build_default_registry(memory: Optional[Memory] = None) -> SkillRegistry:
                     _VERBATIM_POLITE
                     + r"signal\s+(?:" + _SIGNAL_NOUN + r"\s+)?(?:to\s+)?" + _SIGNAL_ADDRESS
                     + _SIGNAL_TAIL,
+                    # An explicit username remains a Signal-shaped request even when
+                    # the username is malformed, so it never falls through to web search.
+                    _VERBATIM_POLITE
+                    + r"signal\s+(?:" + _SIGNAL_NOUN + r"\s+)?(?:to\s+)?"
+                    r"(?P<recipient>(?:u:|@|username\s+)[^:\n]*?)\s*:"
+                    r"(?P<malformed>\d)(?s:.*?)\s*$",
+                    _VERBATIM_POLITE
+                    + r"signal\s+(?:" + _SIGNAL_NOUN + r"\s+)?(?:to\s+)?"
+                    r"(?P<recipient>(?:u:|@|username\s+)[^:\n]*?)\s*:(?!\d)\s*"
+                    r"(?P<message>(?s:.*?))\s*$",
+                    _VERBATIM_POLITE
+                    + r"signal\s+" + _SIGNAL_NOUN + r"\s+(?:to\s+)?"
+                    + _SIGNAL_EXPLICIT_NAME + r"\s*:"
+                    r"(?P<malformed>\d)(?s:.*?)\s*$",
+                    _VERBATIM_POLITE
+                    + r"signal\s+" + _SIGNAL_NOUN + r"\s+(?:to\s+)?"
+                    + _SIGNAL_EXPLICIT_NAME
+                    + r"\s*:(?!\d)\s*(?P<message>(?s:.*?))\s*$",
+                    # A named recipient still needs "colon + space"; "Mom:7pm" is
+                    # malformed and must remain a private, unsent request.
+                    _VERBATIM_POLITE
+                    + r"signal\s+(?:" + _SIGNAL_NOUN + r"\s+)?(?:to\s+)?"
+                    + _SIGNAL_NAME + r"\s*:"
+                    r"(?P<malformed>\d)(?s:.*?)\s*$",
+                    _VERBATIM_POLITE
+                    + r"signal\s+(?:" + _SIGNAL_NOUN + r"\s+)?(?:to\s+)?" + _SIGNAL_NAME
+                    + r"\s*:(?!\d)\s*(?P<message>(?s:.*?))\s*$",
                     # A number or username without a colon before the message.
                     _VERBATIM_POLITE
                     + r"signal\s+(?P<recipient>(?:" + _SIGNAL_DIGITS
@@ -3465,6 +3611,7 @@ def build_default_registry(memory: Optional[Memory] = None) -> SkillRegistry:
                     "send a signal message to u:alice.42 saying the train is delayed",
                     "note to self on signal: buy milk",
                 ],
+                private=True,
             ),
             Skill(
                 name="emergency-share",
@@ -3524,6 +3671,7 @@ def build_default_registry(memory: Optional[Memory] = None) -> SkillRegistry:
                 handler=_emergency_numbers,
                 examples=["what are the emergency numbers in Japan?"],
             ),
+            *everyday_skills(),
             Skill(
                 name="couples-counseling",
                 description=(
@@ -4438,8 +4586,10 @@ def build_default_registry(memory: Optional[Memory] = None) -> SkillRegistry:
                     r"^\s*is\s+it\s+(?:raining|snowing|sunny|hot|cold|warm|windy|cloudy|foggy"
                     r"|stormy|freezing)" + _FEED_WHEN + r"\s+(?:in|at)\s+"
                     r"(?!(?:here|my|our)\b)" + _WEATHER_PLACE + _FEED_WHEN + _END,
+                    r"^\s*is\s+it\s+(?:raining|snowing|sunny|hot|cold|warm|windy|cloudy|foggy"
+                    r"|stormy|freezing)(?:\s+(?:outside|here|near\s+me))?" + _FEED_WHEN + _END,
                     r"^\s*(?:(?:what(?:'s|\s+is)|how(?:'s|\s+is))\s+the\s+)?weather"
-                    r"(?:\s+(?:like|today|now|forecast))*" + _END,
+                    r"(?:\s+(?:like|today|now|forecast))*(?:\s+(?:here|outside))?" + _END,
                 ],
                 handler=_weather,
                 examples=["weather in Paris", "what's the weather like in Tokyo"],
